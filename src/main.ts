@@ -1,5 +1,6 @@
+import type {
+	App} from "obsidian";
 import {
-	App,
 	SuggestModal,
 	Modal,
 	Notice,
@@ -7,11 +8,15 @@ import {
 	TFile,
 	Setting,
 	Platform,
+	normalizePath,
 } from "obsidian";
+import type {
+	StructuredPaperData} from "./paperData";
 import {
-	StructuredPaperData,
 	fetchArxivPaperDataFromUrl,
+	fetchOpenReviewPaperDataFromUrl,
 	fetchSemanticScholarPaperDataFromUrl,
+	getPaperUrlSource,
 	searchSemanticScholar,
 	fetchSemanticScholarPaperReferences,
 } from "./paperData";
@@ -33,27 +38,39 @@ import {
 	COMMAND_OPEN_PDF_IN_SYSTEM_APP_NAME,
 	COMMAND_ADD_PAPER_PDF,
 	COMMAND_ADD_PAPER_PDF_NAME,
+	COMMAND_CREATE_NOTES_FROM_PDFS,
+	COMMAND_CREATE_NOTES_FROM_PDFS_NAME,
+	COMMAND_BACKFILL_OPENREVIEW_URLS,
+	COMMAND_BACKFILL_OPENREVIEW_URLS_NAME,
 	NOTICE_RETRIEVING_ARXIV,
+	NOTICE_RETRIEVING_OPENREVIEW,
 	NOTICE_RETRIEVING_S2,
 	NOTICE_SEARCH_BIBTEX_NOT_FOUND,
 	NOTICE_SEARCH_BIBTEX_ERROR,
 	NOTICE_SEARCH_BIBTEX_COPIED,
+	NOTICE_NO_ORPHAN_PDFS,
+	NOTICE_CHECKING_PDFS,
+	NOTICE_BACKFILLING_OPENREVIEW,
+	NOTICE_NO_OPENREVIEW_NOTES,
 	NOTICE_PAPER_NOTE_DOWNLOAD_ERROR,
 	NOTICE_DOWNLOADING_S2,
 } from "./constants";
 import { isValidUrl, getSystemPathSeparator } from "./utility";
+import type {
+	ObsidianScholarPluginSettings} from "./settingsTab";
 import {
 	ObsidianScholarSettingTab,
-	ObsidianScholarPluginSettings,
 	DEFAULT_SETTINGS,
 } from "./settingsTab";
 import { ObsidianScholar } from "./obsidianScholar";
 import { ObsidianScholarApi } from "./obsidianScholarApi";
+import type { PaperAnalysisService } from "./paperAnalysisService";
 
 // Main Plugin Entry Point
 export default class ObsidianScholarPlugin extends Plugin {
 	settings: ObsidianScholarPluginSettings;
 	obsidianScholar: ObsidianScholar;
+	paperAnalysisService?: PaperAnalysisService;
 
 	get api(): ReturnType<typeof ObsidianScholarApi.GetApi> {
 		return ObsidianScholarApi.GetApi(this.app, this, this.obsidianScholar, paperSearchModal);
@@ -68,6 +85,40 @@ export default class ObsidianScholarPlugin extends Plugin {
 			this.settings,
 			getSystemPathSeparator()
 		);
+
+		if (Platform.isDesktop) {
+			// The OMP runner uses Node APIs unavailable on Obsidian mobile.
+			const { PaperAnalysisService } = await import("./paperAnalysisService");
+			const analysisService = new PaperAnalysisService(this.app, this.settings);
+			this.paperAnalysisService = analysisService;
+			this.obsidianScholar.onPaperCreated = (file) => analysisService.automatic(file);
+
+			this.addCommand({
+				id: "analyze-paper-with-oh-my-pi",
+				name: "Analyze paper with Oh My Pi",
+				checkCallback: (checking: boolean) => {
+					const file = this.app.workspace.getActiveFile();
+					if (!file || !isAnalysisPaper(this.app, this.settings, this.obsidianScholar, file)) {
+						return false;
+					}
+					if (!checking) {
+						new PaperAnalysisModal(
+							this.app,
+							this.settings,
+							this.obsidianScholar,
+							analysisService,
+							file
+						).open();
+					}
+					return true;
+				},
+			});
+			this.addCommand({
+				id: "cancel-paper-analysis",
+				name: "Cancel paper analysis",
+				callback: () => analysisService.cancel(),
+			});
+		}
 
 		this.addCommand({
 			id: COMMAND_PAPER_NOTE_ID,
@@ -110,7 +161,7 @@ export default class ObsidianScholarPlugin extends Plugin {
 				} else {
 					if (!checking) {
 						// console.log("copying bibtex");
-						this.obsidianScholar
+						void this.obsidianScholar
 							.getPaperBibtex(currentFile)
 							.then((bibtex) => {
 								// console.log("got bibtex");
@@ -118,7 +169,7 @@ export default class ObsidianScholarPlugin extends Plugin {
 									new Notice(NOTICE_SEARCH_BIBTEX_NOT_FOUND);
 									return false;
 								}
-								navigator.clipboard.writeText(bibtex);
+								void navigator.clipboard.writeText(bibtex);
 								new Notice(NOTICE_SEARCH_BIBTEX_COPIED);
 							})
 							.catch((err) => {
@@ -146,13 +197,13 @@ export default class ObsidianScholarPlugin extends Plugin {
 					return false;
 				} else {
 					if (!checking) {
-						let paperData =
+						const paperData =
 							this.obsidianScholar.getPaperDataFromLocalFile(
 								currentFile
 							);
 
 						if (paperData && paperData.url) {
-							fetchSemanticScholarPaperReferences(
+							void fetchSemanticScholarPaperReferences(
 								paperData.url
 							).then((references) => {
 								new paperReferenceSearchModal(
@@ -202,7 +253,7 @@ export default class ObsidianScholarPlugin extends Plugin {
 					return false;
 				} else {
 					if (!checking) {
-						this.obsidianScholar.openPdfWithSystemViewer(
+						void this.obsidianScholar.openPdfWithSystemViewer(
 							currentFile
 						);
 					}
@@ -220,6 +271,47 @@ export default class ObsidianScholarPlugin extends Plugin {
 					this.settings,
 					this.obsidianScholar
 				).open();
+			},
+		});
+
+		this.addCommand({
+			id: COMMAND_CREATE_NOTES_FROM_PDFS,
+			name: COMMAND_CREATE_NOTES_FROM_PDFS_NAME,
+			callback: async () => {
+				new Notice(NOTICE_CHECKING_PDFS);
+				const orphanPdfs = this.obsidianScholar.getOrphanPdfFiles();
+				if (orphanPdfs.length === 0) {
+					new Notice(NOTICE_NO_ORPHAN_PDFS);
+					return;
+				}
+				const createdFiles =
+					await this.obsidianScholar.createNotesForOrphanPdfs();
+				if (createdFiles.length > 0) {
+					new Notice(
+						`Created ${createdFiles.length} note${
+							createdFiles.length > 1 ? "s" : ""
+						} for PDF${createdFiles.length > 1 ? "s" : ""} without notes.`
+					);
+				}
+			},
+		});
+
+		this.addCommand({
+			id: COMMAND_BACKFILL_OPENREVIEW_URLS,
+			name: COMMAND_BACKFILL_OPENREVIEW_URLS_NAME,
+			callback: async () => {
+				new Notice(NOTICE_BACKFILLING_OPENREVIEW);
+				const result =
+					await this.obsidianScholar.backfillOpenReviewUrls();
+				if (result.updated === 0) {
+					new Notice(NOTICE_NO_OPENREVIEW_NOTES);
+					return;
+				}
+				new Notice(
+					`Updated OpenReview URLs in ${result.updated} note${
+						result.updated > 1 ? "s" : ""
+					}.`
+				);
 			},
 		});
 
@@ -246,18 +338,181 @@ export default class ObsidianScholarPlugin extends Plugin {
 		});
 	}
 
-	onunload() {}
+	onunload() {
+		this.paperAnalysisService?.dispose();
+	}
 
 	async loadSettings() {
+		const data: unknown = await this.loadData();
 		this.settings = Object.assign(
 			{},
 			DEFAULT_SETTINGS,
-			await this.loadData()
+			typeof data === "object" && data !== null ? data : {}
 		);
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+	}
+}
+
+function isAnalysisPaper(
+	app: App,
+	settings: ObsidianScholarPluginSettings,
+	scholar: ObsidianScholar,
+	file: TFile
+): boolean {
+	if (file.extension !== "md") return false;
+	const folder = normalizePath(settings.NoteLocation).replace(/^\/+|\/+$/g, "");
+	if (folder && !file.path.startsWith(`${folder}/`)) return false;
+	const pdfLink = scholar.getPaperDataFromLocalFile(file).pdfPath;
+	if (!pdfLink) return false;
+	const linkpath = pdfLink.split("|")[0].split("#")[0];
+	const pdf = app.metadataCache.getFirstLinkpathDest(linkpath, file.path);
+	return pdf instanceof TFile && pdf.extension.toLowerCase() === "pdf";
+}
+
+class PaperAnalysisModal extends Modal {
+	private selected = new Map<string, TFile>();
+	private submitting = false;
+
+	constructor(
+		app: App,
+		private settings: ObsidianScholarPluginSettings,
+		private scholar: ObsidianScholar,
+		private service: PaperAnalysisService,
+		private file: TFile
+	) {
+		super(app);
+	}
+
+	onOpen() {
+		const { contentEl } = this;
+		contentEl.createEl("h2", { text: "Analyze paper with Oh My Pi" });
+		contentEl.createEl("p", { text: `Target: ${this.file.basename}` });
+		contentEl.createEl("p", {
+			text: "Selected PDFs and paper metadata are sent to your configured model provider through Oh My Pi. Provider charges may apply. Choose other library papers for comparison, or leave the selection empty to analyze only this paper.",
+		});
+		const candidates = this.app.vault.getMarkdownFiles()
+			.filter((file) => file.path !== this.file.path &&
+				isAnalysisPaper(this.app, this.settings, this.scholar, file))
+			.map((file) => ({
+				file,
+				title: this.scholar.getPaperDataFromLocalFile(file).title,
+			}))
+			.sort((a, b) => a.title.localeCompare(b.title));
+		const selectedCount = contentEl.createEl("p");
+		const searchSetting = new Setting(contentEl)
+			.setName("Comparison papers")
+			.setDesc("Search by title or note path. At most 40 matches are shown; selections are kept when filtering.");
+		const resultsCount = contentEl.createEl("p");
+		const results = contentEl.createDiv();
+		const updateCount = () => {
+			selectedCount.setText(`${this.selected.size} comparison papers selected. Leave empty to analyze only this paper.`);
+		};
+		const renderResults = (query: string) => {
+			results.empty();
+			const search = query.trim().toLowerCase();
+			let matching = 0;
+			for (const candidate of candidates) {
+				if (search && !`${candidate.title} ${candidate.file.path}`.toLowerCase().includes(search)) {
+					continue;
+				}
+				matching++;
+				if (matching > 40) continue;
+				new Setting(results)
+					.setName(candidate.title)
+					.setDesc(candidate.file.path)
+					.addToggle((toggle) =>
+						toggle
+							.setValue(this.selected.has(candidate.file.path))
+							.onChange((value) => {
+								if (value) this.selected.set(candidate.file.path, candidate.file);
+								else this.selected.delete(candidate.file.path);
+								updateCount();
+							})
+					);
+			}
+			resultsCount.setText(`${Math.min(matching, 40)} of ${matching} matching papers shown.`);
+		};
+		searchSetting.addSearch((search) =>
+			search
+				.setPlaceholder("Filter comparison papers")
+				.onChange(renderResults)
+		);
+		updateCount();
+		renderResults("");
+		new Setting(contentEl)
+			.addButton((button) =>
+				button.setButtonText("Cancel").onClick(() => this.close())
+			)
+			.addButton((button) =>
+				button.setButtonText("Analyze").setCta().onClick(() => {
+					if (this.submitting) return;
+					this.submitting = true;
+					button.setDisabled(true);
+					this.close();
+					void this.submit();
+				})
+			);
+	}
+
+	private async submit() {
+		try {
+			const comparisons = Array.from(this.selected.values());
+			const content = await this.app.vault.read(this.file);
+			if (content.includes("<!-- scholar:paper-analysis:start -->") ||
+				content.includes("<!-- scholar:paper-analysis:end -->")) {
+				new ConfirmPaperAnalysisModal(this.app, this.service, this.file, comparisons).open();
+				return;
+			}
+			await this.service.analyze(this.file, comparisons, false);
+		} catch (error) {
+			new Notice(`Paper analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class ConfirmPaperAnalysisModal extends Modal {
+	private submitting = false;
+
+	constructor(
+		app: App,
+		private service: PaperAnalysisService,
+		private file: TFile,
+		private comparisons: TFile[]
+	) {
+		super(app);
+	}
+
+	onOpen() {
+		this.contentEl.createEl("h2", { text: "Replace existing paper analysis?" });
+		this.contentEl.createEl("p", {
+			text: `${this.file.basename} already contains an analysis marker. Regenerating will overwrite the entire marked analysis block, including any edits inside it. Text outside the block is preserved.`,
+		});
+		new Setting(this.contentEl)
+			.addButton((button) =>
+				button.setButtonText("Cancel").onClick(() => this.close())
+			)
+			.addButton((button) =>
+				button.setButtonText("Overwrite analysis").setWarning().onClick(() => {
+					if (this.submitting) return;
+					this.submitting = true;
+					button.setDisabled(true);
+					this.close();
+					void this.service.analyze(this.file, this.comparisons, true).catch((error: unknown) => {
+						new Notice(`Paper analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+					});
+				})
+			);
+	}
+
+	onClose() {
+		this.contentEl.empty();
 	}
 }
 
@@ -336,7 +591,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 
 	searchLocalPapers(query: string): PaperSearchModelResult[] {
 		// console.log("Searching local papers");
-		let results = this.localPaperData.filter((paper) => {
+		const results = this.localPaperData.filter((paper) => {
 			return (
 				paper.paper.title.toLowerCase().contains(query.toLowerCase()) ||
 				paper.paper.authors
@@ -368,12 +623,14 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 				isFirstS2Result: index === 0,
 			};
 		});
-		(this as any).updateSuggestions();
+		// Obsidian exposes updateSuggestions at runtime but omits it from the public type.
+		const modal = this as unknown as { updateSuggestions(): void };
+		modal.updateSuggestions();
 	}
 
 	onOpen(): void {
 		// Inspired by https://github.com/solderneer/obsidian-ai-tools/blob/313a9b9353001a88f731fde86beb80cc76412ebc/src/main.ts#L319
-		this.keyListener = async (event: KeyboardEvent) => {
+		this.keyListener = (event: KeyboardEvent) => {
 			if (event.repeat) return;
 
 			if (event.shiftKey && event.key === "Enter") {
@@ -384,7 +641,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 				) as HTMLInputElement;
 
 				const query = inputEl.value;
-				await this.searchSemanticScholar(query);
+				void this.searchSemanticScholar(query);
 			}
 
 			if (event.shiftKey && event.key === "Tab") {
@@ -424,7 +681,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 					this.obsidianScholar.fuzzyTitleMatch(item.paper.title, title)
 				);
 				if (!foundInLibrary) {
-					this.searchSemanticScholar(this.initialQuery);
+					void this.searchSemanticScholar(this.initialQuery);
 				}
 			}
 		}
@@ -437,7 +694,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 
 		let result: PaperSearchModelResult[] = [];
 
-		let localResults = this.searchLocalPapers(query);
+		const localResults = this.searchLocalPapers(query);
 		result = result.concat(localResults);
 
 		result = result.concat(this.lastSearchResults);
@@ -482,12 +739,12 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 		searchResult: PaperSearchModelResult,
 		evt: MouseEvent | KeyboardEvent
 	) {
-		let allSelectedPaperIds: Number[] = [];
+		const allSelectedPaperIds: number[] = [];
 
 		this.resultContainerEl.querySelectorAll(".is-added").forEach((el) => {
-			let titleEl = el.querySelector(".paper-search-result-title");
+			const titleEl = el.querySelector(".paper-search-result-title");
 			if (titleEl) {
-				let paperId = (titleEl as Element).getAttribute(
+				const paperId = (titleEl ).getAttribute(
 					"data-paper-id"
 				);
 				if (paperId) {
@@ -499,7 +756,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 		console.log(allSelectedPaperIds);
 
 		if (allSelectedPaperIds.length > 0) {
-			let papersToDownload = this.lastSearchResults.filter(
+			const papersToDownload = this.lastSearchResults.filter(
 				(searchResult) => {
 					return allSelectedPaperIds.includes(
 						searchResult.paperIndex
@@ -514,7 +771,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 						" of " +
 						papersToDownload.length
 				);
-				this.obsidianScholar.downloadAndSavePaperNotePDF(
+				void this.obsidianScholar.downloadAndSavePaperNotePDF(
 					searchResult.paper
 				);
 			});
@@ -522,7 +779,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 			if (searchResult.resultType === "local") {
 				const localFilePath = searchResult.localFilePath;
 				if (localFilePath) {
-					this.obsidianScholar.openPaper(
+					void this.obsidianScholar.openPaper(
 						localFilePath,
 						searchResult.paper
 					);
@@ -533,7 +790,7 @@ class paperSearchModal extends SuggestModal<PaperSearchModelResult> {
 				const s2Url = searchResult.s2Url;
 				if (s2Url) {
 					new Notice(NOTICE_DOWNLOADING_S2);
-					this.obsidianScholar.downloadAndSavePaperNotePDF(
+					void this.obsidianScholar.downloadAndSavePaperNotePDF(
 						searchResult.paper
 					);
 				} else {
@@ -599,7 +856,7 @@ class paperReferenceSearchModal extends SuggestModal<PaperSearchModelResult> {
 
 	onOpen(): void {
 		// Inspired by https://github.com/solderneer/obsidian-ai-tools/blob/313a9b9353001a88f731fde86beb80cc76412ebc/src/main.ts#L319
-		this.keyListener = async (event: KeyboardEvent) => {
+		this.keyListener = (event: KeyboardEvent) => {
 			if (event.repeat) return;
 
 			if (event.shiftKey && event.key === "Tab") {
@@ -630,7 +887,7 @@ class paperReferenceSearchModal extends SuggestModal<PaperSearchModelResult> {
 		if (query.trim() === "") {
 			return this.currentSearchResults;
 		} else {
-			let results = this.currentSearchResults.filter((searchResult) => {
+			const results = this.currentSearchResults.filter((searchResult) => {
 				return (
 					searchResult.paper.title
 						.toLowerCase()
@@ -664,11 +921,11 @@ class paperReferenceSearchModal extends SuggestModal<PaperSearchModelResult> {
 		searchResult: PaperSearchModelResult,
 		evt: MouseEvent | KeyboardEvent
 	) {
-		let allSelectedPaperIds: Number[] = [];
+		const allSelectedPaperIds: number[] = [];
 
 		this.resultContainerEl.querySelectorAll(".is-added").forEach((el) => {
 			if (el.firstChild) {
-				let paperId = (el.firstChild as Element).getAttribute(
+				const paperId = (el.firstChild as Element).getAttribute(
 					"data-paper-id"
 				);
 				if (paperId) {
@@ -680,7 +937,7 @@ class paperReferenceSearchModal extends SuggestModal<PaperSearchModelResult> {
 		// console.log(allSelectedPaperIds);
 
 		if (allSelectedPaperIds.length > 0) {
-			let papersToDownload = this.currentSearchResults.filter(
+			const papersToDownload = this.currentSearchResults.filter(
 				(searchResult) => {
 					return allSelectedPaperIds.includes(
 						searchResult.paperIndex
@@ -695,12 +952,12 @@ class paperReferenceSearchModal extends SuggestModal<PaperSearchModelResult> {
 						" of " +
 						papersToDownload.length
 				);
-				this.obsidianScholar.downloadAndSavePaperNotePDF(
+				void this.obsidianScholar.downloadAndSavePaperNotePDF(
 					searchResult.paper
 				);
 			});
 		} else {
-			this.obsidianScholar.downloadAndSavePaperNotePDF(
+			void this.obsidianScholar.downloadAndSavePaperNotePDF(
 				searchResult.paper
 			);
 		}
@@ -778,7 +1035,7 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 					(paper) => paper.localFilePath === currentFile.path
 				)
 			) {
-				let currentPaper = this.localPaperData.find(
+				const currentPaper = this.localPaperData.find(
 					(paper) => paper.localFilePath === currentFile.path
 				);
 				if (currentPaper === undefined) {
@@ -798,7 +1055,7 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 
 	searchLocalPapers(query: string): PaperSearchModelResult[] {
 		// console.log("Searching local papers");
-		let results = this.localPaperData.filter((paper) => {
+		const results = this.localPaperData.filter((paper) => {
 			return (
 				paper.paper.title.toLowerCase().contains(query.toLowerCase()) ||
 				paper.paper.authors
@@ -811,7 +1068,7 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 
 	onOpen(): void {
 		// Inspired by https://github.com/solderneer/obsidian-ai-tools/blob/313a9b9353001a88f731fde86beb80cc76412ebc/src/main.ts#L319
-		this.keyListener = async (event: KeyboardEvent) => {
+		this.keyListener = (event: KeyboardEvent) => {
 			if (event.repeat) return;
 
 			if (event.shiftKey && event.key === "Tab") {
@@ -844,7 +1101,7 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 
 		let result: PaperSearchModelResult[] = [];
 
-		let localResults = this.searchLocalPapers(query);
+		const localResults = this.searchLocalPapers(query);
 		result = result.concat(localResults);
 
 		return result;
@@ -872,11 +1129,11 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 		searchResult: PaperSearchModelResult,
 		evt: MouseEvent | KeyboardEvent
 	) {
-		let allSelectedPaperIds: Number[] = [];
+		const allSelectedPaperIds: number[] = [];
 
 		this.resultContainerEl.querySelectorAll(".is-added").forEach((el) => {
 			if (el.firstChild) {
-				let paperId = (el.firstChild as Element).getAttribute(
+				const paperId = (el.firstChild as Element).getAttribute(
 					"data-paper-id"
 				);
 				if (paperId) {
@@ -888,7 +1145,7 @@ class paperRemoveModal extends SuggestModal<PaperSearchModelResult> {
 		// console.log(allSelectedPaperIds);
 
 		if (allSelectedPaperIds.length > 0) {
-			let papersToRemove = this.localPaperData.filter((searchResult) => {
+			const papersToRemove = this.localPaperData.filter((searchResult) => {
 				return allSelectedPaperIds.includes(searchResult.paperIndex);
 			});
 			// console.log(papersToDownload);
@@ -974,7 +1231,7 @@ class confirmDeleteModal extends Modal {
 					.onClick(() => {
 						this.close();
 						// console.log("Confirm");
-						this.obsidianScholar.removePaperFromPath(
+						void this.obsidianScholar.removePaperFromPath(
 							this.paperPaths
 						);
 					})
@@ -982,7 +1239,7 @@ class confirmDeleteModal extends Modal {
 	}
 
 	onClose() {
-		let { contentEl } = this;
+		const { contentEl } = this;
 		contentEl.empty();
 	}
 }
@@ -1002,10 +1259,11 @@ class createNoteFromUrlModal extends Modal {
 		this.obsidianScholar = obsidianScholar;
 	}
 
-	addInputElementToModal(type: keyof HTMLElementTagNameMap): any {
+	addInputElementToModal<T extends keyof HTMLElementTagNameMap>(
+		type: T
+	): HTMLElementTagNameMap[T] {
 		const { contentEl } = this;
-		let input = contentEl.createEl(type);
-		return input;
+		return contentEl.createEl(type);
 	}
 
 	addPropertyToElement(
@@ -1024,13 +1282,13 @@ class createNoteFromUrlModal extends Modal {
 		});
 
 		// randomly choose a placeholder
-		let placeholder =
+		const placeholder =
 			COMMAND_PAPER_MODAL_PLACEHOLDERS[
 				Math.floor(
 					Math.random() * COMMAND_PAPER_MODAL_PLACEHOLDERS.length
 				)
 			];
-		let input = this.addInputElementToModal("input");
+		const input = this.addInputElementToModal("input");
 		this.addPropertyToElement(input, "type", "search");
 		this.addPropertyToElement(input, "placeholder", placeholder);
 		this.addPropertyToElement(input, "minLength", "1");
@@ -1046,7 +1304,7 @@ class createNoteFromUrlModal extends Modal {
 			if (event.key !== "Enter") return;
 
 			//get the URL from the input field
-			let url = input.value.trim().toLowerCase();
+			const url = input.value.trim();
 
 			//check if the URL is valid
 			if (!isValidUrl(url)) {
@@ -1058,7 +1316,7 @@ class createNoteFromUrlModal extends Modal {
 				// Avoid multiple requests
 				running = true;
 				// console.log("HTTP request: " + url);
-				this.fetchPaperDataAndCreateNoteFromUrl(url);
+				void this.fetchPaperDataAndCreateNoteFromUrl(url);
 			}
 		});
 	}
@@ -1068,12 +1326,18 @@ class createNoteFromUrlModal extends Modal {
 		contentEl.empty();
 	}
 
-	async fetchPaperDataAndCreateNoteFromUrl(url: string) {
-		let paperFetchFunction: Function;
+	fetchPaperDataAndCreateNoteFromUrl(url: string): void {
+		let paperFetchFunction: (
+			url: string
+		) => Promise<StructuredPaperData>;
 
-		if (url.includes("arxiv.org")) {
+		const source = getPaperUrlSource(url);
+		if (source === "arxiv") {
 			new Notice(NOTICE_RETRIEVING_ARXIV);
 			paperFetchFunction = fetchArxivPaperDataFromUrl;
+		} else if (source === "openreview") {
+			new Notice(NOTICE_RETRIEVING_OPENREVIEW);
+			paperFetchFunction = fetchOpenReviewPaperDataFromUrl;
 		} else {
 			new Notice(NOTICE_RETRIEVING_S2);
 			paperFetchFunction = (url: string) =>
@@ -1082,11 +1346,11 @@ class createNoteFromUrlModal extends Modal {
 					this.settings.s2apikey
 				);
 		}
-		paperFetchFunction(url)
-			.then(async (paperData: StructuredPaperData) => {
-				this.obsidianScholar.downloadAndSavePaperNotePDF(paperData);
+		void paperFetchFunction(url)
+			.then((paperData: StructuredPaperData) => {
+				void this.obsidianScholar.downloadAndSavePaperNotePDF(paperData);
 			})
-			.catch((error: any) => {
+			.catch((error: unknown) => {
 				new Notice(NOTICE_PAPER_NOTE_DOWNLOAD_ERROR);
 				console.log(error);
 			})
@@ -1271,16 +1535,15 @@ class pdfPathInputModal extends SuggestModal<string> {
 		});
 		
 		if (this.existingPdfPath) {
-			const behavior = this.settings.overridePdfs ? "replace" : "backup";
 			const behaviorText = this.settings.overridePdfs 
 				? "The existing PDF will be replaced." 
 				: "The existing PDF will be backed up with a timestamp.";
-			let platformNote = Platform.isDesktop 
+			const platformNote = Platform.isDesktop 
 				? "" 
 				: " Note: Local file copying is only available on desktop.";
 			descEl.setText(`Adding PDF to "${this.paperTitle}". ${behaviorText}${platformNote}`);
 		} else {
-			let platformNote = Platform.isDesktop 
+			const platformNote = Platform.isDesktop 
 				? "Enter a URL to download or local path to copy." 
 				: "Enter a URL to download. Local files are not supported on mobile.";
 			descEl.setText(`Adding PDF to "${this.paperTitle}". ${platformNote}`);
@@ -1311,6 +1574,7 @@ class pdfPathInputModal extends SuggestModal<string> {
 				"https://arxiv.org/pdf/",
 				"https://www.semanticscholar.org/",
 				"https://aclanthology.org/",
+				"https://openreview.net/pdf?id=",
 			];
 			
 			for (const domain of commonDomains) {

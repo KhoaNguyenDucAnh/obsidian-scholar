@@ -1,14 +1,18 @@
-import { App } from "obsidian";
+import type { App, TFile } from "obsidian";
 
 import type ObsidianScholarPlugin from "./main";
+import type { ObsidianScholarPluginSettings } from "./settingsTab";
 import { isValidUrl, parseBibString } from "./utility";
 import type { ObsidianScholar } from "./obsidianScholar";
-import {
+import type {
 	StructuredPaperData,
-	fetchArxivPaperDataFromUrl,
-	fetchSemanticScholarPaperDataFromUrl,
 	PaperLibraryCheckResult,
-	PaperLibrarySearchParams,
+	PaperLibrarySearchParams} from "./paperData";
+import {
+	fetchArxivPaperDataFromUrl,
+	fetchOpenReviewPaperDataFromUrl,
+	fetchSemanticScholarPaperDataFromUrl,
+	getPaperUrlSource
 } from "./paperData";
 
 export interface OpenPaperParams {
@@ -17,12 +21,23 @@ export interface OpenPaperParams {
 	url?: string;
 }
 
+interface PaperSearchModal {
+	open(): void;
+}
+
+type PaperSearchModalClass = new (
+	app: App,
+	settings: ObsidianScholarPluginSettings,
+	scholar: ObsidianScholar,
+	queryText: string
+) => PaperSearchModal;
+
 export class ObsidianScholarApi {
 	public static GetApi(
 		app: App,
 		plugin: ObsidianScholarPlugin,
 		scholar: ObsidianScholar,
-		paperSearchModalClass?: any
+		paperSearchModalClass?: PaperSearchModalClass
 	) {
 		return {
 			// Paper creation and management
@@ -36,6 +51,14 @@ export class ObsidianScholarApi {
 			// Paper search with title - opens the paper search modal with pre-filled title or creates paper note from URL
 			openPaper: async (searchParams: OpenPaperParams) => {
 				return this.openPaper(app, plugin, scholar, searchParams, paperSearchModalClass);
+			},
+			// Get PDF files without corresponding notes
+			getOrphanPdfFiles: (): TFile[] => {
+				return scholar.getOrphanPdfFiles();
+			},
+			// Create notes for all PDFs without notes
+			createNotesForOrphanPdfs: async (): Promise<TFile[]> => {
+				return scholar.createNotesForOrphanPdfs();
 			},
 			
 			// Convenience method for URL-only searches
@@ -72,10 +95,15 @@ export class ObsidianScholarApi {
 		plugin: ObsidianScholarPlugin,
 		url: string
 	): Promise<StructuredPaperData> {
-		let paperFetchFunction: Function;
+		let paperFetchFunction: (
+			url: string
+		) => Promise<StructuredPaperData>;
 
-		if (url.includes("arxiv.org")) {
+		const source = getPaperUrlSource(url);
+		if (source === "arxiv") {
 			paperFetchFunction = fetchArxivPaperDataFromUrl;
+		} else if (source === "openreview") {
+			paperFetchFunction = fetchOpenReviewPaperDataFromUrl;
 		} else {
 			paperFetchFunction = (url: string) =>
 				fetchSemanticScholarPaperDataFromUrl(
@@ -100,7 +128,7 @@ export class ObsidianScholarApi {
 		plugin: ObsidianScholarPlugin,
 		scholar: ObsidianScholar,
 		searchParams: OpenPaperParams,
-		paperSearchModalClass?: any
+		paperSearchModalClass?: PaperSearchModalClass
 	): Promise<void> {
 		if (!searchParams || (!searchParams.title && !searchParams.bibstring && !searchParams.url)) {
 			throw new Error("At least one search parameter (title, bibstring, or url) must be provided");
@@ -146,7 +174,7 @@ export class ObsidianScholarApi {
 		plugin: ObsidianScholarPlugin,
 		scholar: ObsidianScholar,
 		queryText: string,
-		paperSearchModalClass?: any
+		paperSearchModalClass?: PaperSearchModalClass
 	): void {
 		if (!paperSearchModalClass) {
 			throw new Error("Paper search modal class not provided");

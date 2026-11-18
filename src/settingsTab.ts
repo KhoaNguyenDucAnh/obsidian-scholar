@@ -1,4 +1,5 @@
-import { App, TFolder, Notice, PluginSettingTab, Setting } from "obsidian";
+import type { App} from "obsidian";
+import { TFolder, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
 
 import {
 	SETTING_GENERAL_HEADER,
@@ -33,7 +34,7 @@ import {
 	NOTICE_NO_BIB_FILE_SELECTED,
 } from "./constants";
 
-import ObsidianScholarPlugin from "./main";
+import type ObsidianScholarPlugin from "./main";
 
 // Settings
 export interface ObsidianScholarPluginSettings {
@@ -50,6 +51,10 @@ export interface ObsidianScholarPluginSettings {
 	pathSeparator: string;
 	overridePdfs: boolean;
 	openPdfAfterUpdate: boolean;
+	ompExecutable: string;
+	ompModel: string;
+	analysisTimeoutSeconds: number;
+	analyzeOnAdd: boolean;
 }
 
 export const DEFAULT_SETTINGS: ObsidianScholarPluginSettings = {
@@ -66,6 +71,10 @@ export const DEFAULT_SETTINGS: ObsidianScholarPluginSettings = {
 	pathSeparator: "",
 	overridePdfs: false,
 	openPdfAfterUpdate: false,
+	ompExecutable: "omp",
+	ompModel: "",
+	analysisTimeoutSeconds: 180,
+	analyzeOnAdd: false,
 };
 
 // Settings Tab
@@ -84,12 +93,12 @@ export class ObsidianScholarSettingTab extends PluginSettingTab {
 
 		containerEl.createEl("h2", { text: SETTING_GENERAL_HEADER });
 
-		let folders = this.app.vault
+		const folders = this.app.vault
 			.getAllLoadedFiles()
 			.filter((f) => f instanceof TFolder && f.path !== "/")
 			.map((f) => f.path);
 
-		let folderOptions: Record<string, string> = {};
+		const folderOptions: Record<string, string> = {};
 		folders.forEach((record) => {
 			folderOptions[record] = record;
 		});
@@ -100,14 +109,14 @@ export class ObsidianScholarSettingTab extends PluginSettingTab {
 		// 	namingOptions[record] = record;
 		// });
 
-		let pdfDownloadFolderOptions: Record<string, string> = {};
+		const pdfDownloadFolderOptions: Record<string, string> = {};
 		folders.forEach((record) => {
 			pdfDownloadFolderOptions[record] = record;
 		});
 		pdfDownloadFolderOptions[""] = SETTING_PDF_DOWNLOAD_FOLDER_DEFAULT;
 
-		let allFiles = this.app.vault.getAllLoadedFiles().map((f) => f.path);
-		let bibTexSaveOption: Record<string, string> = {};
+		const allFiles = this.app.vault.getAllLoadedFiles().map((f) => f.path);
+		const bibTexSaveOption: Record<string, string> = {};
 
 		allFiles.forEach((record) => {
 			bibTexSaveOption[record] = record;
@@ -184,7 +193,7 @@ export class ObsidianScholarSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle
 					.setValue(this.plugin.settings.saveBibTex)
-					.onChange(async (saveBibTex) => {
+					.onChange((saveBibTex) => {
 						if (saveBibTex) {
 							// Show command and another setting
 							new Setting(containerEl)
@@ -286,8 +295,8 @@ export class ObsidianScholarSettingTab extends PluginSettingTab {
 					})
 			);
 
-		let files = this.app.vault.getMarkdownFiles().map((file) => file.path);
-		let templateOptions: Record<string, string> = {};
+		const files = this.app.vault.getMarkdownFiles().map((file) => file.path);
+		const templateOptions: Record<string, string> = {};
 		files.forEach((record) => {
 			templateOptions[record] = record;
 		});
@@ -322,5 +331,72 @@ export class ObsidianScholarSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					})
 			);
+
+		if (Platform.isDesktop) {
+			containerEl.createEl("h2", { text: "Paper analysis with Oh My Pi" });
+			containerEl.createEl("p", {
+				text: "Desktop only. Analysis runs your locally installed Oh My Pi CLI and sends the selected PDFs and paper metadata to its configured model provider. Provider charges may apply. The model cannot edit notes; Scholar writes only the marked analysis block.",
+			});
+
+			new Setting(containerEl)
+				.setName("Oh My Pi executable")
+				.setDesc("Use omp from PATH, or an absolute executable path if Obsidian does not inherit your shell PATH. Do not include arguments or shell quotes.")
+				.addText((text) =>
+					text
+						.setPlaceholder("omp")
+						.setValue(this.plugin.settings.ompExecutable)
+						.onChange(async (value) => {
+							this.plugin.settings.ompExecutable = value.trim() || "omp";
+							await this.plugin.saveSettings();
+						})
+				);
+
+			new Setting(containerEl)
+				.setName("Model override")
+				.setDesc("Optional Oh My Pi model identifier. Leave empty to use your CLI's configured model and credentials.")
+				.addText((text) =>
+					text
+						.setPlaceholder("Use CLI default")
+						.setValue(this.plugin.settings.ompModel)
+						.onChange(async (value) => {
+							this.plugin.settings.ompModel = value.trim();
+							await this.plugin.saveSettings();
+						})
+				);
+
+			new Setting(containerEl)
+				.setName("Analysis timeout (seconds)")
+				.setDesc("A whole number from 1 to 1800. Invalid values are not saved.")
+				.addText((text) => {
+					text
+						.setValue(String(this.plugin.settings.analysisTimeoutSeconds))
+						.onChange(async (value) => {
+							const timeout = Number(value);
+							const valid = /^\d+$/.test(value) && Number.isInteger(timeout) &&
+								timeout >= 1 && timeout <= 1800;
+							text.inputEl.setCustomValidity(valid ? "" : "Enter a whole number from 1 to 1800.");
+							text.inputEl.setAttribute("aria-invalid", String(!valid));
+							if (!valid) return;
+							this.plugin.settings.analysisTimeoutSeconds = timeout;
+							await this.plugin.saveSettings();
+						});
+					text.inputEl.type = "number";
+					text.inputEl.min = "1";
+					text.inputEl.max = "1800";
+					text.inputEl.step = "1";
+				});
+
+			new Setting(containerEl)
+				.setName("Analyze newly added papers")
+				.setDesc("Opt in to automatic analysis after a paper note is created. Uses explicitly linked paper notes with local PDFs for comparisons and never overwrites existing analysis. May send PDFs to your provider and incur charges.")
+				.addToggle((toggle) =>
+					toggle
+						.setValue(this.plugin.settings.analyzeOnAdd)
+						.onChange(async (value) => {
+							this.plugin.settings.analyzeOnAdd = value;
+							await this.plugin.saveSettings();
+						})
+				);
+		}
 	}
 }

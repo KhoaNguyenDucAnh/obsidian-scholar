@@ -27,13 +27,13 @@ export function trimString(str: string | null): string {
 }
 
 export function isValidUrl(s: string) {
-	var regex =
-		/^(https?:\/\/)?((([a-z\d]([a-z\d-]*[a-z\d])*)\.)+[a-z]{2,}|((\d{1,3}\.){3}\d{1,3}))(\:\d+)?(\/[-a-z\d%_.~+]*)*(\?[;&a-z\d%_.~+=-]*)?(\#[-a-z\d_]*)?$/i;
+	const regex =
+		/^(https?:\/\/)?((([a-z\d]([a-z\d-]*[a-z\d])*)\.)+[a-z]{2,}|((\d{1,3}\.){3}\d{1,3}))(:\d+)?(\/[-a-z\d%_.~+]*)*(\?[;&a-z\d%_.~+=-]*)?(#[-a-z\d_]*)?$/i;
 	return !!regex.test(s);
 }
 
 export function splitBibtex(bibtex:string): string[] | null {
-    let regex = /(@.*?{[^@]*})/gs;
+    const regex = /(@.*?{[^@]*})/gs;
     return bibtex.match(regex);
 }
 
@@ -55,7 +55,7 @@ export function parseBibString(bibString: string): BibResult {
 	// Common patterns: arXiv:XXXX.XXXXX, arXiv preprint arXiv:XXXX.XXXXX, or just XXXX.XXXXX in context
 	const arxivPatterns = [
 		/arxiv[:\s]+(\d{4}\.\d{4,5})/i,
-		/arxiv[:\s]+([a-z\-]+\/\d{7})/i, // older format like cond-mat/9901001
+		/arxiv[:\s]+([a-z-]+\/\d{7})/i, // older format like cond-mat/9901001
 		/(?:^|\s)(\d{4}\.\d{4,5})(?:\s|$)/ // just the number pattern with word boundaries
 	];
 	
@@ -70,7 +70,7 @@ export function parseBibString(bibString: string): BibResult {
 	
 	// 2. Try to extract URLs (if no arXiv found)
 	if (!result.arxivUrl) {
-		const urlPattern = /https?:\/\/[^\s\)]+/gi;
+		const urlPattern = /https?:\/\/[^\s)]+/gi;
 		const urlMatches = bibString.match(urlPattern);
 		if (urlMatches && urlMatches.length > 0) {
 			// Clean up URL (remove trailing punctuation)

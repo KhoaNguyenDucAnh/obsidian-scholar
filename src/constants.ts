@@ -5,6 +5,8 @@ export const ARXIV_BIBTEX_API = "https://arxiv.org/bibtex/";
 export const ARXIV_REST_API = "https://export.arxiv.org/api/query?id_list=";
 export const ARXIV_URL_SUFFIX_ON_S2 = "arXiv:";
 export const ACL_ANTHOLOGY_URL_SUFFIX_ON_S2 = "ACL:";
+export const OPENREVIEW_REST_API = "https://api2.openreview.net/notes?id=";
+export const OPENREVIEW_REST_API_V1 = "https://api.openreview.net/notes?id=";
 export const SEMANTIC_SCHOLAR_FIELDS = "fields=authors,title,abstract,url,venue,year,publicationDate,externalIds,isOpenAccess,openAccessPdf,citationStyles&limit=5";
 export const SEMANTIC_SCHOLAR_API = "https://api.semanticscholar.org/graph/v1/paper/";
 export const SEMANTIC_SCHOLAR_SEARCH_API = "https://api.semanticscholar.org/graph/v1/paper/search/?query=";
@@ -18,9 +20,10 @@ export const COMMAND_PAPER_MODAL_TITLE = "Enter a Paper URL";
 export const COMMAND_PAPER_MODAL_PLACEHOLDERS = [
     "https://arxiv.org/abs/xxxx.xxxx",
     "https://aclanthology.org/2022.acl-long.1/",
-    "https://www.semanticscholar.org/paper/some-text/xxxx"
+    "https://www.semanticscholar.org/paper/some-text/xxxx",
+    "https://openreview.net/forum?id=xxxx"
 ]
-export const COMMAND_PAPER_MODAL_DESC = "Right now we support paper URLs from arXiv, Semantic Scholar, and ACL Anthology.";
+export const COMMAND_PAPER_MODAL_DESC = "Right now we support paper URLs from arXiv, Semantic Scholar, ACL Anthology, and OpenReview.";
 
 export const COMMAND_SEARCH_PAPER = "search-paper";
 export const COMMAND_SEARCH_PAPER_NAME = "Search Paper";
@@ -39,6 +42,12 @@ export const COMMAND_OPEN_PDF_IN_SYSTEM_APP_NAME = "Open PDF in System App";
 
 export const COMMAND_ADD_PAPER_PDF = "add-paper-pdf";
 export const COMMAND_ADD_PAPER_PDF_NAME = "Add Paper PDF";
+
+export const COMMAND_CREATE_NOTES_FROM_PDFS = "create-notes-from-pdfs";
+export const COMMAND_CREATE_NOTES_FROM_PDFS_NAME = "Create Notes for PDFs without Notes";
+
+export const COMMAND_BACKFILL_OPENREVIEW_URLS = "backfill-openreview-urls";
+export const COMMAND_BACKFILL_OPENREVIEW_URLS_NAME = "Backfill OpenReview URLs";
 
 
 // Settings 
@@ -91,6 +100,7 @@ export const SETTING_OPEN_PDF_AFTER_UPDATE_DESC = "If enabled, the PDF will be o
 
 // NOTICES 
 export const NOTICE_RETRIEVING_ARXIV = "Retrieving paper information from arXiv API.";
+export const NOTICE_RETRIEVING_OPENREVIEW = "Retrieving paper information from OpenReview API.";
 export const NOTICE_RETRIEVING_S2 = "Retrieving paper information from Semantic Scholar API.";
 export const NOTICE_DOWNLOADING_S2 = "Downloading Paper From S2";
 
@@ -102,6 +112,10 @@ export const FILE_ALREADY_EXISTS = "Unable to create note. File already exists. 
 export const NOTICE_SEARCH_BIBTEX_NOT_FOUND = "The BibTeX for this paper is not found. You might search the bibtext file manually.";
 export const NOTICE_SEARCH_BIBTEX_ERROR = "The BibTeX for this paper is not found. You might search the bibtext file manually.";
 export const NOTICE_SEARCH_BIBTEX_COPIED = "The BibTeX of this paper is copied to the clipboard.";
+export const NOTICE_NO_ORPHAN_PDFS = "All PDFs already have corresponding notes.";
+export const NOTICE_CHECKING_PDFS = "Checking for PDFs without notes...";
+export const NOTICE_BACKFILLING_OPENREVIEW = "Backfilling OpenReview URLs...";
+export const NOTICE_NO_OPENREVIEW_NOTES = "No OpenReview notes needed updating.";
 
 // TEMPLATE
 export const NOTE_FRONTMATTER_DEFAULT = `title: "{{title}}"

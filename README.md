@@ -46,18 +46,46 @@ https://github.com/user-attachments/assets/06f3f2e7-9a33-45c3-bb82-afd7f8ed36fb
 
 By enabling auto-paste in Obsidian PDF++, the note will be automatically synced to the corresponding scholar note file for a paper PDF.
 
+### OpenReview and local PDF notes
+
+OpenReview IDs are case-sensitive, including when matching forum and PDF URLs to existing notes. Explicit publication dates or years take precedence over note creation/modification timestamps. When OpenReview metadata has no PDF URL, Scholar saves a metadata-only note instead of attempting a download.
+
+**Scholar: Backfill OpenReview URLs** only updates notes inside the configured note folder. It reads YAML values, sets the canonical `openreview` URL from `url` (or an existing OpenReview value), and leaves the note body unchanged. Updated frontmatter is reserialized, so its formatting and comments may change; already canonical notes are untouched.
+
+**Scholar: Create Notes for PDFs without Notes** uses explicit PDF references before legacy filename matching. A note linked to one PDF does not hide another PDF with the same basename; colliding note names receive a numeric suffix.
+
+### Paper analysis with Oh My Pi (desktop)
+
+Install and authenticate [Oh My Pi](https://omp.sh), then configure **Settings → Scholar → Paper analysis with Oh My Pi**. Set the absolute executable path if Obsidian cannot find `omp` through `PATH`. An empty model override uses OMP's configured model and credentials.
+
+Open a paper note with a local PDF in its `pdf` frontmatter and run **Scholar: Analyze paper with Oh My Pi**. Select comparison papers, or leave the selection empty. Analysis answers five questions: motivation, main idea, technical approach, evaluation, and relationships between the supplied papers. Source IDs link back to the paper notes and PDFs. Extracted text can omit figures, equations, or tables; verify generated claims against the original papers.
+
+Scholar extracts PDFs using `omp read`, sends their text to your configured model provider, and validates the generated answer before writing it. This consumes provider quota and may incur charges. The analysis process has no model tools, extensions, rules, or vault-edit permissions exposed by Scholar; it still runs as a local process under your OS account, not an OS sandbox.
+
+The generated section is bounded by `<!-- scholar:paper-analysis:start -->` and `<!-- scholar:paper-analysis:end -->`. Regeneration requires confirmation and replaces only that section. Keep these markers intact. Frontmatter and writing outside the block are preserved, including additions made while generation runs.
+
+**Analyze newly added papers** is disabled by default. When enabled, successfully created Scholar notes are queued serially; returning an existing note does not trigger generation. Automatic comparisons come only from explicit wikilinks to library paper notes with local PDFs, not the whole vault. Automatic analysis never replaces an existing block, and failures do not undo the saved paper.
+
+Use **Scholar: Cancel paper analysis** to cancel running and queued jobs. The timeout covers extraction and generation. Missing authentication, unreadable/scanned PDFs, incomplete extraction, excessive context, or invalid model output produces an error without adding a partial block. OCR and image-based figure analysis are not included.
+
 ## Installation 
+
+Requires Obsidian **1.4.11 or newer**. See the [changelog](CHANGELOG.md) for release notes and [release checklist](RELEASING.md) for maintainer instructions.
 
 ### Install from Obsidian Plugin Library 
 
 This plugin is released on the Obsidian Plugin Library. You can install it directly from the Obsidian app [by searching `Scholar` in the community plugins](https://obsidian.md/plugins?search=scholar). 
 
+The community plugin listing installs upstream Scholar. To install this fork's release, follow the manual instructions below.
+
 ### Manual Installation 
 
 1. Open the `.obsidian/plugins` folder in your vault
 2. Create a folder called `scholar` 
-3. Download the three files `manifest.json`, `styles.css`, and `main.js` from the [latest release](https://github.com/lolipopshock/obsidian-scholar/releases/latest), and put the files in the `.obsidian/plugins/scholar` folder you just created. 
+3. Download the three files `manifest.json`, `styles.css`, and `main.js` from [this fork's latest release](https://github.com/KhoaNguyenDucAnh/obsidian-scholar/releases/latest), and put the files in the `.obsidian/plugins/scholar` folder you just created.
 4. Open Obsidian and in `settings > community plugins`, find `Scholar` and enable the plugin. Be sure to change the `Scholar` settings properly before use. 
+
+To update an existing installation, close Obsidian and replace only those three files. Keep `data.json` to preserve settings, then restart Obsidian. Back up your vault before running bulk note commands.
 
 ## Documentation
 
