@@ -8,6 +8,7 @@ import {
 	TFile,
 	Setting,
 	Platform,
+	FileSystemAdapter,
 	normalizePath,
 } from "obsidian";
 import type {
@@ -65,12 +66,14 @@ import {
 import { ObsidianScholar } from "./obsidianScholar";
 import { ObsidianScholarApi } from "./obsidianScholarApi";
 import type { PaperAnalysisService } from "./paperAnalysisService";
+import type { PaperAnalysisHistory } from "./paperAnalysisHistory";
 
 // Main Plugin Entry Point
 export default class ObsidianScholarPlugin extends Plugin {
 	settings: ObsidianScholarPluginSettings;
 	obsidianScholar: ObsidianScholar;
 	paperAnalysisService?: PaperAnalysisService;
+	private paperAnalysisHistory?: PaperAnalysisHistory;
 
 	get api(): ReturnType<typeof ObsidianScholarApi.GetApi> {
 		return ObsidianScholarApi.GetApi(this.app, this, this.obsidianScholar, paperSearchModal);
@@ -86,12 +89,42 @@ export default class ObsidianScholarPlugin extends Plugin {
 			getSystemPathSeparator()
 		);
 
-		if (Platform.isDesktop) {
-			// The OMP runner uses Node APIs unavailable on Obsidian mobile.
+		if (Platform.isDesktop && this.app.vault.adapter instanceof FileSystemAdapter) {
+			// Node-backed analysis and history are unavailable on mobile/non-local vaults.
 			const { PaperAnalysisService } = await import("./paperAnalysisService");
-			const analysisService = new PaperAnalysisService(this.app, this.settings);
+			const { PaperAnalysisHistory } = await import("./paperAnalysisHistory");
+			const { PaperAnalysisView, PAPER_ANALYSIS_VIEW_TYPE } = await import("./paperAnalysisView");
+			const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+			const history = new PaperAnalysisHistory(`${this.app.vault.adapter.getBasePath()}/${pluginDir}/analysis-history.json`);
+			await history.load();
+			this.paperAnalysisHistory = history;
+			const openAnalysis = async () => {
+				let leaf = this.app.workspace.getLeavesOfType(PAPER_ANALYSIS_VIEW_TYPE)[0];
+				if (!leaf) {
+					leaf = this.app.workspace.getRightLeaf(false);
+					if (!leaf) throw new Error("The right sidebar is unavailable.");
+					await leaf.setViewState({ type: PAPER_ANALYSIS_VIEW_TYPE, active: true });
+				}
+				this.app.workspace.revealLeaf(leaf);
+			};
+			const showAnalysis = () => {
+				void openAnalysis().catch(() => new Notice("Could not open the Paper analysis sidebar."));
+			};
+			const analysisService = new PaperAnalysisService(this.app, this.settings, history, {
+				open: showAnalysis,
+				isVisible: () => this.app.workspace.getLeavesOfType(PAPER_ANALYSIS_VIEW_TYPE).some((leaf) => {
+					const rect = leaf.view.containerEl.getBoundingClientRect();
+					return leaf.view.containerEl.isConnected && rect.width > 0 && rect.height > 0;
+				}),
+			});
 			this.paperAnalysisService = analysisService;
+			this.registerView(PAPER_ANALYSIS_VIEW_TYPE, (leaf) => new PaperAnalysisView(leaf, history, () => analysisService.cancel()));
 			this.obsidianScholar.onPaperCreated = (file) => analysisService.automatic(file);
+			this.addCommand({
+				id: "open-paper-analysis",
+				name: "Open paper analysis",
+				callback: showAnalysis,
+			});
 
 			this.addCommand({
 				id: "analyze-paper-with-oh-my-pi",
@@ -340,6 +373,7 @@ export default class ObsidianScholarPlugin extends Plugin {
 
 	onunload() {
 		this.paperAnalysisService?.dispose();
+		void this.paperAnalysisHistory?.flush();
 	}
 
 	async loadSettings() {
@@ -458,18 +492,21 @@ class PaperAnalysisModal extends Modal {
 	}
 
 	private async submit() {
+		const comparisons = Array.from(this.selected.values());
+		let content: string;
 		try {
-			const comparisons = Array.from(this.selected.values());
-			const content = await this.app.vault.read(this.file);
-			if (content.includes("<!-- scholar:paper-analysis:start -->") ||
-				content.includes("<!-- scholar:paper-analysis:end -->")) {
-				new ConfirmPaperAnalysisModal(this.app, this.service, this.file, comparisons).open();
-				return;
-			}
-			await this.service.analyze(this.file, comparisons, false);
+			content = await this.app.vault.read(this.file);
 		} catch (error) {
-			new Notice(`Paper analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+			new Notice(`Cannot read paper note: ${error instanceof Error ? error.message : String(error)}`);
+			return;
 		}
+		if (content.includes("<!-- scholar:paper-analysis:start -->") ||
+			content.includes("<!-- scholar:paper-analysis:end -->")) {
+			new ConfirmPaperAnalysisModal(this.app, this.service, this.file, comparisons).open();
+			return;
+		}
+		// The service records admitted failures and alerts only when the sidebar is hidden.
+		await this.service.analyze(this.file, comparisons, false).catch(() => undefined);
 	}
 
 	onClose() {
@@ -504,9 +541,7 @@ class ConfirmPaperAnalysisModal extends Modal {
 					this.submitting = true;
 					button.setDisabled(true);
 					this.close();
-					void this.service.analyze(this.file, this.comparisons, true).catch((error: unknown) => {
-						new Notice(`Paper analysis failed: ${error instanceof Error ? error.message : String(error)}`);
-					});
+					void this.service.analyze(this.file, this.comparisons, true).catch(() => undefined);
 				})
 			);
 	}

@@ -25,6 +25,11 @@ export interface PaperAnalysisResult {
 	relationships: string;
 }
 
+export type PaperAnalysisProgress =
+	| { stage: "extracting"; current: number; total: number }
+	| { stage: "generating" }
+	| { stage: "validating" };
+
 const fields = ["motivation", "mainIdea", "technicalApproach", "evaluation", "relationships"] as const;
 const noComparisons = "No comparison papers were supplied.";
 // A deliberately conservative input ceiling, not an estimate of a model's token window.
@@ -136,7 +141,7 @@ function extractionPage(output: string, expectedStart: number): { text: string; 
 	return { text: output };
 }
 
-export async function runPaperAnalysis(sources: PaperSource[], settings: AnalysisSettings, signal: AbortSignal): Promise<PaperAnalysisResult> {
+export async function runPaperAnalysis(sources: PaperSource[], settings: AnalysisSettings, signal: AbortSignal, onProgress?: (progress: PaperAnalysisProgress) => void): Promise<PaperAnalysisResult> {
 	if (!sources.length || sources.some((source, index) => source.id !== `S${index + 1}`)) throw failure("Paper sources must be ordered S1, S2, ... with S1 as the target.");
 	if (!settings.ompExecutable.trim()) throw failure("Configure an OMP executable before analyzing papers.");
 	const duration = settings.analysisTimeoutSeconds * 1000;
@@ -255,7 +260,10 @@ export async function runPaperAnalysis(sources: PaperSource[], settings: Analysi
 
 		const documents: { id: string; title: string; year?: string; text: string }[] = [];
 		let contextBytes = Buffer.byteLength(systemPrompt);
-		for (const source of sources) {
+		for (let index = 0; index < sources.length; index++) {
+			const source = sources[index];
+			check();
+			onProgress?.({ stage: "extracting", current: index + 1, total: sources.length });
 			check();
 			const original = path.resolve(source.pdfPath);
 			const stat = await fs.stat(original);
@@ -290,7 +298,11 @@ export async function runPaperAnalysis(sources: PaperSource[], settings: Analysi
 		check();
 		const args = ["-p", "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--config", overlay, "--system-prompt", systemPrompt, "--append-system-prompt", ""];
 		if (settings.ompModel.trim()) args.push("--model", settings.ompModel.trim());
+		onProgress?.({ stage: "generating" });
+		check();
 		const output = await subprocess(args, prompt, 8 * 1024 * 1024);
+		check();
+		onProgress?.({ stage: "validating" });
 		check();
 		return parsePaperAnalysis(output, sources.map(source => source.id));
 	} finally {

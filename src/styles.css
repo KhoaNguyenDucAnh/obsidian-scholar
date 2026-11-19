@@ -84,3 +84,142 @@
 	padding: 0 var(--size-4-3);
 	text-align: center;
 }
+
+.paper-analysis-view {
+	overflow-y: auto;
+	padding: var(--size-4-3);
+}
+
+.paper-analysis-sidebar {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-3);
+	min-width: 0;
+	color: var(--text-normal);
+}
+
+.paper-analysis-sidebar h2,
+.paper-analysis-sidebar h3 {
+	margin: 0;
+	font-size: var(--font-ui-medium);
+}
+
+.paper-analysis-sidebar h3 {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.paper-analysis-section,
+.paper-analysis-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.paper-analysis-run {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	padding: var(--size-4-3);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+	min-width: 0;
+}
+
+.paper-analysis-title {
+	overflow-wrap: anywhere;
+	font-weight: var(--font-semibold);
+}
+
+.paper-analysis-stage-line {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--size-4-2);
+}
+
+.paper-analysis-stage,
+.paper-analysis-status,
+.paper-analysis-empty,
+.paper-analysis-feedback {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+
+.paper-analysis-warning {
+	padding: var(--size-4-2);
+	border-inline-start: 3px solid var(--text-warning);
+	color: var(--text-warning);
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+
+.paper-analysis-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+}
+
+.paper-analysis-actions button {
+	height: auto;
+	min-height: var(--input-height);
+	white-space: normal;
+	text-align: start;
+	font-size: var(--font-ui-small);
+}
+
+.paper-analysis-details {
+	min-width: 0;
+	font-size: var(--font-ui-small);
+}
+
+.paper-analysis-details summary {
+	cursor: pointer;
+	color: var(--text-muted);
+}
+
+.paper-analysis-log {
+	max-height: 18rem;
+	overflow: auto;
+	margin: var(--size-4-2) 0 0;
+	padding: var(--size-4-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	background: var(--background-primary);
+	border-radius: var(--radius-s);
+}
+
+.paper-analysis-spinner {
+	flex: 0 0 auto;
+	width: var(--size-4-4);
+	height: var(--size-4-4);
+	box-sizing: border-box;
+	border: 2px solid var(--background-modifier-border);
+	border-top-color: var(--interactive-accent);
+	border-radius: 50%;
+	animation: paper-analysis-spin 1s linear infinite;
+}
+
+.paper-analysis-sidebar [hidden] {
+	display: none;
+}
+
+.paper-analysis-feedback:empty {
+	display: none;
+}
+
+@keyframes paper-analysis-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.paper-analysis-spinner {
+		animation: none;
+	}
+}

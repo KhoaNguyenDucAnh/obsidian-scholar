@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A native **Paper analysis** right-sidebar view and **Scholar: Open paper analysis** command, replacing the progress notice. Manual runs reveal it; automatic runs do not steal focus.
+- Current stages, PDF counts, queued papers, expandable timestamped logs, reduced-motion support, and cancel-all, open-note, copy-log, and clear-completed-history actions.
+- Versioned `analysis-history.json`, separate from settings, retaining 100 finished runs and 50 events per run without pruning active jobs. Unfinished runs become Interrupted after restart and are never automatically resumed. Logs exclude source text, model output, credentials, and raw OMP stderr.
+
+### Fixed
+
+- Closing or reopening the sidebar does not affect running jobs. Cancellation, failure, timeout, and completion remain distinct outcomes; stale events cannot overwrite later progress. Routine progress/success/cancellation popups are removed, with brief failure alerts only when the pane is hidden.
+
 ## 1.6.0
 
 ### Added

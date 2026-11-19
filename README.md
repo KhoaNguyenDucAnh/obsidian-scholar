@@ -66,7 +66,13 @@ The generated section is bounded by `<!-- scholar:paper-analysis:start -->` and 
 
 **Analyze newly added papers** is disabled by default. When enabled, successfully created Scholar notes are queued serially; returning an existing note does not trigger generation. Automatic comparisons come only from explicit wikilinks to library paper notes with local PDFs, not the whole vault. Automatic analysis never replaces an existing block, and failures do not undo the saved paper.
 
-Use **Scholar: Cancel paper analysis** to cancel running and queued jobs. The timeout covers extraction and generation. Missing authentication, unreadable/scanned PDFs, incomplete extraction, excessive context, or invalid model output produces an error without adding a partial block. OCR and image-based figure analysis are not included.
+**Paper analysis** lives in the right sidebar. Manual analysis opens it; automatic jobs never open it or steal focus. Use **Scholar: Open paper analysis** to reopen it at any time. Closing the pane does not cancel work. It shows the active paper, real processing stages, PDF `i of n`, queued papers, and expandable timestamped run logs. Generation uses an indeterminate spinner, with reduced-motion support—not a percentage or ETA.
+
+The sidebar offers **Open note**, **Copy log**, and **Clear completed history**. History is stored separately from settings in the plugin folder (`.obsidian/plugins/scholar/analysis-history.json` by default): the latest 100 finished runs and up to 50 events per run, plus all active jobs. Restarted sessions mark unfinished runs **Interrupted**; they never automatically resume paid model calls. Clearing history keeps active jobs. Logs contain paper titles/paths, timestamps, origin, status, and controlled diagnostic hints—not paper text, prompts, model answers, credentials, or raw OMP stderr. Plugin-folder files may sync with your vault; copied logs also share this metadata.
+
+History read/write failures appear as warnings in the pane. Invalid or unsupported history is preserved as an `analysis-history.json.backup-*` file before a fresh history is started; if preservation fails, the original is left untouched.
+
+Use **Cancel all analyses** in the sidebar or **Scholar: Cancel paper analysis** to stop running and queued jobs. “Cancelling…” remains visible while processes stop; final outcomes stay in history. Routine progress, completion, and cancellation do not create popups; failures show a brief alert only when the pane is hidden. The timeout covers extraction and generation. Missing authentication, unreadable/scanned PDFs, incomplete extraction, excessive context, or invalid model output produces an error without adding a partial block. OCR and image-based figure analysis are not included.
 
 ## Installation 
 

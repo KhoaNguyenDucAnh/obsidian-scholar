@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
-import { watch } from "fs";
+import { existsSync, readFileSync, watch } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { parsePaperAnalysis, runPaperAnalysis } from "../src/paperAnalysis";
-import type { PaperAnalysisResult, PaperSource } from "../src/paperAnalysis";
+import type { PaperAnalysisProgress, PaperAnalysisResult, PaperSource } from "../src/paperAnalysis";
 interface CliCall {
 	args: string[];
 	cwd: string;
@@ -183,13 +183,31 @@ describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", 
 		await expect(readFile(analysis.configPath)).rejects.toThrow();
 	});
 
-	it("passes every comparison full text and accepts comparison citations", async () => {
+	it("reports progress once per paginated PDF and accepts comparison citations", async () => {
 		const expected = { ...answer, relationships: "Shared mechanism, changed evaluation, challenged assumptions [S1] [S2]." };
-		const test = await fixture({ analysisOutput: events(expected) });
-		expect(await runPaperAnalysis([test.source, { ...test.source, id: "S2", title: "Comparison" }], test.settings, new AbortController().signal)).toEqual(expected);
+		const test = await fixture({ analysisOutput: events(expected), pages: {
+			"1": "Opening source evidence.\nTechnical detail.\n[Showing lines 1-2 of 3. Use :3 to continue]\n",
+			"3": "Final references and appendix evidence.\n",
+		} });
+		const comparisonPdf = join(test.directory, "comparison.pdf");
+		await writeFile(comparisonPdf, "%PDF-1.7\ncomparison fixture\n");
+		const progress: { event: PaperAnalysisProgress; completedCalls: number }[] = [];
+		const sources = [test.source, { ...test.source, id: "S2", title: "Comparison", pdfPath: comparisonPdf }];
+		expect(await runPaperAnalysis(sources, test.settings, new AbortController().signal, event => {
+			const completedCalls = existsSync(test.log) ? readFileSync(test.log, "utf8").trim().split("\n").length : 0;
+			progress.push({ event, completedCalls });
+		})).toEqual(expected);
+		expect(progress).toEqual([
+			{ event: { stage: "extracting", current: 1, total: 2 }, completedCalls: 0 },
+			{ event: { stage: "extracting", current: 2, total: 2 }, completedCalls: 2 },
+			{ event: { stage: "generating" }, completedCalls: 4 },
+			{ event: { stage: "validating" }, completedCalls: 5 },
+		]);
 		const calls = (await readFile(test.log, "utf8")).trim().split("\n").map(line => JSON.parse(line) as CliCall);
-		expect(calls[2].input).toContain('"id":"S2"');
-		expect(calls[2].args).not.toContain("--model");
+		expect(calls).toHaveLength(5);
+		expect(calls[4].input).toContain('"id":"S2"');
+		expect(calls[4].input).toContain("Final references and appendix evidence.");
+		expect(calls[4].args).not.toContain("--model");
 	});
 
 	it.each([
@@ -203,7 +221,9 @@ describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", 
 		["inconsistent paging", "Text\n[Showing lines 1-2 of 5. Use :2 to continue]\n", /inconsistent/],
 	])("rejects %s extraction rather than analyzing an abstract", async (_label, text, error) => {
 		const test = await fixture({ pages: { "1": text } });
-		await expect(runPaperAnalysis([test.source], test.settings, new AbortController().signal)).rejects.toThrow(error);
+		const progress: PaperAnalysisProgress[] = [];
+		await expect(runPaperAnalysis([test.source], test.settings, new AbortController().signal, event => progress.push(event))).rejects.toThrow(error);
+		expect(progress).toEqual([{ stage: "extracting", current: 1, total: 1 }]);
 		const calls = (await readFile(test.log, "utf8")).trim().split("\n");
 		expect(calls).toHaveLength(1);
 	});
@@ -220,7 +240,9 @@ describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", 
 
 	it("reports nonzero extraction and analysis exits", async () => {
 		const test = await fixture({ readExit: 7, stderr: "cannot decode PDF" });
-		await expect(runPaperAnalysis([test.source], test.settings, new AbortController().signal)).rejects.toThrow(/cannot decode PDF/);
+		const progress: PaperAnalysisProgress[] = [];
+		await expect(runPaperAnalysis([test.source], test.settings, new AbortController().signal, event => progress.push(event))).rejects.toThrow(/cannot decode PDF/);
+		expect(progress).toEqual([{ stage: "extracting", current: 1, total: 1 }]);
 		const model = await fixture({ analysisExit: 2, stderr: "credentials unavailable" });
 		await expect(runPaperAnalysis([model.source], model.settings, new AbortController().signal)).rejects.toThrow(/credentials unavailable/);
 	});
@@ -241,8 +263,42 @@ describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", 
 		const test = await fixture();
 		const controller = new AbortController();
 		controller.abort();
-		await expect(runPaperAnalysis([test.source], test.settings, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+		const progress: PaperAnalysisProgress[] = [];
+		await expect(runPaperAnalysis([test.source], test.settings, controller.signal, event => progress.push(event))).rejects.toMatchObject({ name: "AbortError" });
+		expect(progress).toEqual([]);
 		await expect(readFile(test.log)).rejects.toThrow();
+	});
+
+	it.each([
+		["first extraction", 1],
+		["comparison extraction", 2],
+		["generation", 3],
+		["validation", 4],
+	] as const)("honors cancellation from %s progress before the next operation", async (_stage, cancelAfter) => {
+		// Invalid output proves cancellation at validation happens before parsing.
+		const test = await fixture({ analysisOutput: "not an analysis event stream" });
+		const controller = new AbortController();
+		const sources = [{ ...test.source }, { ...test.source, id: "S2" }];
+		// A missing PDF proves extraction cancellation happens before filesystem work.
+		if (cancelAfter <= 2) sources[cancelAfter - 1].pdfPath = join(test.directory, "missing.pdf");
+		const progress: PaperAnalysisProgress[] = [];
+		await expect(runPaperAnalysis(sources, test.settings, controller.signal, event => {
+			progress.push(event);
+			if (progress.length === cancelAfter) controller.abort();
+		})).rejects.toMatchObject({ name: "AbortError" });
+		expect(progress).toEqual([
+			{ stage: "extracting", current: 1, total: 2 },
+			{ stage: "extracting", current: 2, total: 2 },
+			{ stage: "generating" },
+			{ stage: "validating" },
+		].slice(0, cancelAfter));
+		if (cancelAfter === 1) await expect(readFile(test.log)).rejects.toThrow();
+		else {
+			const calls = (await readFile(test.log, "utf8")).trim().split("\n").map(line => JSON.parse(line) as CliCall);
+			expect(calls).toHaveLength(cancelAfter - 1);
+			expect(calls.slice(0, 2).every(call => call.args[0] === "read")).toBe(true);
+			if (cancelAfter === 4) expect(calls[2].args[0]).toBe("-p");
+		}
 	});
 
 	// These integration cases deliberately exercise real process deadlines and OS

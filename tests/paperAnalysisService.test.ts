@@ -1,16 +1,27 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, rm } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
 import { FileSystemAdapter, TFile } from "obsidian";
 import type { App } from "obsidian";
 import type * as Obsidian from "obsidian";
 import { PaperAnalysisService, replaceAnalysisBlock } from "../src/paperAnalysisService";
+import { PaperAnalysisHistory } from "../src/paperAnalysisHistory";
 import { runPaperAnalysis } from "../src/paperAnalysis";
 import { DEFAULT_SETTINGS } from "../src/settingsTab";
+import type { PaperAnalysisProgress, PaperAnalysisResult } from "../src/paperAnalysis";
+
+const ui = vi.hoisted(() => ({ notifications: [] as string[] }));
+const fixtures: { root: string; history: PaperAnalysisHistory; service: PaperAnalysisService }[] = [];
 
 vi.mock("../src/paperAnalysis", () => ({ runPaperAnalysis: vi.fn() }));
 // JSON objects are valid YAML; these fixtures exercise service behavior, not Obsidian's YAML parser.
 vi.mock("obsidian", async (original) => ({
 	...await original<typeof Obsidian>(),
 	parseYaml: (text: string): unknown => JSON.parse(text),
+	Notice: class {
+		constructor(message: string) { ui.notifications.push(message); }
+	},
 }));
 
 const START = "<!-- scholar:paper-analysis:start -->";
@@ -23,7 +34,7 @@ const result = {
 	relationships: "No comparison sources supplied.",
 };
 
-function fixture() {
+async function fixture() {
 	const makeFile = (path: string) => new (TFile as unknown as new (path: string) => TFile)(path);
 	const target = makeFile("Notes/Paper.md");
 	const earlier = makeFile("Notes/Earlier.md");
@@ -53,13 +64,31 @@ function fixture() {
 		},
 	};
 	const settings = { ...DEFAULT_SETTINGS, NoteLocation: "Notes", analyzeOnAdd: true };
-	const service = new PaperAnalysisService(app as unknown as App, settings);
-	return { service, target, earlier, contents, settings };
+	const root = await mkdtemp(join(tmpdir(), "scholar-service-"));
+	const historyPath = join(root, "analysis-history.json");
+	const history = new PaperAnalysisHistory(historyPath);
+	await history.load();
+	const pane = { visible: true };
+	const service = new PaperAnalysisService(app as unknown as App, settings, history, {
+		open: () => { pane.visible = true; },
+		isVisible: () => pane.visible,
+	});
+	fixtures.push({ root, history, service });
+	return { service, target, earlier, contents, settings, app, history, historyPath, pane };
 }
 
 beforeEach(() => {
+	ui.notifications.length = 0;
 	vi.mocked(runPaperAnalysis).mockReset();
 	vi.mocked(runPaperAnalysis).mockResolvedValue(result);
+});
+
+afterEach(async () => {
+	for (const { root, history, service } of fixtures.splice(0)) {
+		service.dispose();
+		await history.flush();
+		await rm(root, { recursive: true, force: true });
+	}
 });
 
 describe("bounded analysis updates", () => {
@@ -75,7 +104,7 @@ describe("bounded analysis updates", () => {
 	});
 
 	it("preserves frontmatter, user notes and edits made while the model runs", async () => {
-		const { service, target, earlier, contents } = fixture();
+		const { service, target, earlier, contents } = await fixture();
 		const original = contents.get(target.path) ?? "";
 		vi.mocked(runPaperAnalysis).mockImplementationOnce(() => {
 			contents.set(target.path, original + "Concurrent user addition.\n");
@@ -93,7 +122,7 @@ describe("bounded analysis updates", () => {
 	});
 
 	it("leaves the note unchanged on provider failure or conflicting metadata edits", async () => {
-		const { service, target, contents } = fixture();
+		const { service, target, contents } = await fixture();
 		const original = contents.get(target.path) ?? "";
 		vi.mocked(runPaperAnalysis).mockRejectedValueOnce(new Error("Not authenticated"));
 		await expect(service.analyze(target, [], false)).rejects.toThrow("Not authenticated");
@@ -107,7 +136,7 @@ describe("bounded analysis updates", () => {
 	});
 
 	it("cancels running and queued jobs without starting the queued model request", async () => {
-		const { service, target, earlier, contents } = fixture();
+		const { service, target, earlier, contents } = await fixture();
 		vi.mocked(runPaperAnalysis).mockImplementation((_sources, _settings, signal) => new Promise((_resolve, reject) => {
 			signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
 		}));
@@ -124,7 +153,7 @@ describe("bounded analysis updates", () => {
 	});
 
 	it("automatic analysis uses explicitly linked paper PDFs, not the whole library", async () => {
-		const { service, target, contents } = fixture();
+		const { service, target, contents } = await fixture();
 		contents.set(target.path, (contents.get(target.path) ?? "") + "Compare [[Notes/Earlier]].\n");
 		vi.mocked(runPaperAnalysis).mockImplementation((sources) => {
 			expect(sources.map((source) => source.notePath)).toEqual(["Notes/Paper.md", "Notes/Earlier.md"]);
@@ -133,5 +162,206 @@ describe("bounded analysis updates", () => {
 		service.automatic(target);
 		await vi.waitFor(() => expect(contents.get(target.path)).toContain("### Relationship between papers"));
 		service.dispose();
+	});
+});
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (reason: unknown) => void;
+	const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+	return { promise, resolve, reject };
+}
+
+describe("analysis sidebar history lifecycle", () => {
+	it("keeps real stages and completion history after the atomic note commit", async () => {
+		const { service, target, earlier, app, contents, history } = await fixture();
+		const model = deferred<PaperAnalysisResult>();
+		const writing = deferred<string | undefined>();
+		const process = app.vault.process;
+		app.vault.process = (file, update) => process(file, update).then(() => writing.promise);
+		let report: ((progress: PaperAnalysisProgress) => void) | undefined;
+		vi.mocked(runPaperAnalysis).mockImplementation((_sources, _settings, _signal, progress) => {
+			report = progress;
+			progress?.({ stage: "extracting", current: 1, total: 2 });
+			return model.promise;
+		});
+
+		const pending = service.analyze(target, [earlier], false);
+		expect(history.runs[0]).toMatchObject({ title: "Paper", status: "queued" });
+		await vi.waitFor(() => expect(history.runs[0].stage).toBe("Extracting PDF 1 of 2"));
+		report?.({ stage: "extracting", current: 2, total: 2 });
+		expect(history.runs[0].stage).toBe("Extracting PDF 2 of 2");
+		report?.({ stage: "generating" });
+		expect(history.runs[0].stage).toBe("Generating analysis…");
+		report?.({ stage: "validating" });
+		model.resolve(result);
+		await vi.waitFor(() => expect(history.runs[0].stage).toBe("Saving note…"));
+		expect(history.runs[0].status).toBe("running");
+		writing.resolve(contents.get(target.path));
+		await pending;
+
+		const run = history.runs[0];
+		expect(run.status).toBe("completed");
+		for (const stage of ["Preparing papers…", "Extracting PDF 1 of 2", "Extracting PDF 2 of 2", "Generating analysis…", "Validating answer…", "Saving note…"]) {
+			expect(run.events.some((event) => event.message.includes(stage))).toBe(true);
+		}
+		expect(contents.get(target.path)).toContain(START);
+		expect(ui.notifications).toEqual([]);
+		const log = history.logText(run.id);
+		report?.({ stage: "generating" });
+		expect(history.logText(run.id)).toBe(log);
+	});
+
+	it("advances the queue after a failure without accepting stale callbacks", async () => {
+		const { service, target, earlier, contents, history } = await fixture();
+		const first = deferred<PaperAnalysisResult>();
+		const second = deferred<PaperAnalysisResult>();
+		let staleReport: ((progress: PaperAnalysisProgress) => void) | undefined;
+		vi.mocked(runPaperAnalysis)
+			.mockImplementationOnce((_sources, _settings, _signal, progress) => {
+				staleReport = progress;
+				progress?.({ stage: "generating" });
+				return first.promise;
+			})
+			.mockImplementationOnce((_sources, _settings, _signal, progress) => {
+				progress?.({ stage: "extracting", current: 1, total: 1 });
+				return second.promise;
+			});
+		const running = service.analyze(target, [], false);
+		const queued = service.analyze(earlier, [], false);
+		const settled = Promise.allSettled([running, queued]);
+		await vi.waitFor(() => expect(history.runs[0].stage).toBe("Generating analysis…"));
+		expect(history.runs[1].status).toBe("queued");
+		first.reject(new Error("Provider unavailable"));
+		await vi.waitFor(() => expect(history.runs[1]).toMatchObject({
+			title: "Earlier", status: "running", stage: "Extracting PDF 1 of 1",
+		}));
+		const failedLog = history.logText(history.runs[0].id);
+		staleReport?.({ stage: "validating" });
+		expect(history.logText(history.runs[0].id)).toBe(failedLog);
+		expect(history.runs[1].stage).toBe("Extracting PDF 1 of 1");
+		second.resolve(result);
+		expect((await settled).map((item) => item.status)).toEqual(["rejected", "fulfilled"]);
+		expect(history.runs.map((run) => run.status)).toEqual(["failed", "completed"]);
+		expect(contents.get(target.path)).not.toContain(START);
+		expect(contents.get(earlier.path)).toContain(START);
+	});
+
+	it("immediately marks all jobs cancelling, then retains their distinct outcomes without popups", async () => {
+		const { service, target, earlier, contents, history } = await fixture();
+		const model = deferred<PaperAnalysisResult>();
+		let report: ((progress: PaperAnalysisProgress) => void) | undefined;
+		vi.mocked(runPaperAnalysis).mockImplementation((_sources, _settings, signal, progress) => {
+			report = progress;
+			progress?.({ stage: "generating" });
+			signal.addEventListener("abort", () => model.reject(new Error("cancelled")), { once: true });
+			return model.promise;
+		});
+		const running = service.analyze(target, [], false);
+		const queued = service.analyze(earlier, [], false);
+		const settled = Promise.allSettled([running, queued]);
+		await vi.waitFor(() => expect(history.runs[0].stage).toBe("Generating analysis…"));
+		service.cancel();
+		expect(history.runs.map((run) => run.status)).toEqual(["cancelling", "cancelling"]);
+		report?.({ stage: "validating" });
+		expect(history.runs[0].stage).toBe("Cancelling…");
+		expect(await settled).toMatchObject([
+			{ status: "rejected", reason: { name: "AbortError" } },
+			{ status: "rejected", reason: { name: "AbortError" } },
+		]);
+		expect(history.runs.map((run) => run.status)).toEqual(["cancelled", "cancelled"]);
+		expect(runPaperAnalysis).toHaveBeenCalledTimes(1);
+		expect(ui.notifications).toEqual([]);
+		expect(contents.get(target.path)).not.toContain(START);
+		expect(contents.get(earlier.path)).not.toContain(START);
+	});
+
+	it.each(["Error", "TimeoutError"])("persists a safe %s outcome and alerts only with the pane hidden", async (name) => {
+		const { service, target, contents, history, historyPath, pane } = await fixture();
+		const error = new Error("SECRET_TOKEN raw provider stderr and paper text");
+		error.name = name;
+		vi.mocked(runPaperAnalysis).mockImplementationOnce((_sources, _settings, _signal, progress) => {
+			progress?.({ stage: "generating" });
+			pane.visible = false;
+			return Promise.reject(error);
+		});
+		await expect(service.analyze(target, [], false)).rejects.toBe(error);
+		expect(history.runs[0].status).toBe(name === "TimeoutError" ? "timed-out" : "failed");
+		expect(history.logText(history.runs[0].id)).toContain("configuration");
+		await history.flush();
+		expect(await readFile(historyPath, "utf8")).not.toContain(error.message);
+		expect(ui.notifications).toHaveLength(1);
+		expect(ui.notifications[0]).toContain("Open Paper analysis");
+		expect(ui.notifications[0]).not.toContain("SECRET_TOKEN");
+		expect(contents.get(target.path)).not.toContain(START);
+	});
+
+	it("records preparation failure without running the model or disturbing the note", async () => {
+		const { service, target, contents, history } = await fixture();
+		const original = '---\n{"pdf":"[[PDFs/Missing.pdf]]"}\n---\nMy notes\n';
+		contents.set(target.path, original);
+		await expect(service.analyze(target, [], false)).rejects.toThrow("Cannot resolve");
+		expect(history.runs[0].status).toBe("failed");
+		expect(history.logText(history.runs[0].id)).toContain("PDF links");
+		expect(runPaperAnalysis).not.toHaveBeenCalled();
+		expect(contents.get(target.path)).toBe(original);
+		expect(ui.notifications).toEqual([]);
+	});
+
+	it("stops on disposal and suppresses late progress, note writes, and notifications", async () => {
+		const { service, target, contents, history } = await fixture();
+		const model = deferred<PaperAnalysisResult>();
+		let report: ((progress: PaperAnalysisProgress) => void) | undefined;
+		vi.mocked(runPaperAnalysis).mockImplementation((_sources, _settings, _signal, progress) => {
+			report = progress;
+			progress?.({ stage: "generating" });
+			return model.promise;
+		});
+		const running = service.analyze(target, [], false);
+		const settled = expect(running).rejects.toMatchObject({ name: "AbortError" });
+		await vi.waitFor(() => expect(runPaperAnalysis).toHaveBeenCalledTimes(1));
+		service.dispose();
+		expect(history.runs[0].status).toBe("cancelling");
+		report?.({ stage: "validating" });
+		model.resolve(result);
+		await settled;
+		expect(history.runs[0].status).toBe("cancelled");
+		expect(history.logText(history.runs[0].id)).not.toContain("Validating answer");
+		expect(ui.notifications).toEqual([]);
+		expect(contents.get(target.path)).not.toContain(START);
+	});
+
+	it("keeps automatic jobs observable and cancellable without opening the pane", async () => {
+		const { service, target, earlier, history, pane } = await fixture();
+		pane.visible = false;
+		const model = deferred<PaperAnalysisResult>();
+		vi.mocked(runPaperAnalysis).mockImplementation((_sources, _settings, signal, progress) => {
+			progress?.({ stage: "generating" });
+			signal.addEventListener("abort", () => model.reject(new Error("cancelled")), { once: true });
+			return model.promise;
+		});
+		service.automatic(target);
+		service.automatic(earlier);
+		await vi.waitFor(() => expect(history.runs.map((run) => run.status)).toEqual(["running", "queued"]));
+		expect(pane.visible).toBe(false);
+		expect(history.runs.map((run) => run.automatic)).toEqual([true, true]);
+		service.cancel();
+		await vi.waitFor(() => expect(history.runs.map((run) => run.status)).toEqual(["cancelled", "cancelled"]));
+		expect(ui.notifications).toEqual([]);
+	});
+
+	it("reports completion, not cancellation, when the atomic write already committed", async () => {
+		const { service, target, app, contents, history } = await fixture();
+		const writing = deferred<string | undefined>();
+		const process = app.vault.process;
+		app.vault.process = (file, update) => process(file, update).then(() => writing.promise);
+		const running = service.analyze(target, [], false);
+		await vi.waitFor(() => expect(history.runs[0].stage).toBe("Saving note…"));
+		expect(contents.get(target.path)).toContain(START);
+		service.cancel();
+		writing.resolve(contents.get(target.path));
+		await running;
+		expect(history.runs[0].status).toBe("completed");
+		expect(ui.notifications).toEqual([]);
 	});
 });
