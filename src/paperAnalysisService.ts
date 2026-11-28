@@ -3,7 +3,7 @@ import { FileSystemAdapter, Notice, Platform, TFile, parseYaml } from "obsidian"
 import { resolve } from "path";
 import type { ObsidianScholarPluginSettings } from "./settingsTab";
 import type { PaperAnalysisProgress, PaperAnalysisResult, PaperSource } from "./paperAnalysis";
-import { runPaperAnalysis } from "./paperAnalysis";
+import { PaperAnalysisValidationError, runPaperAnalysis } from "./paperAnalysis";
 import type { PaperAnalysisHistory } from "./paperAnalysisHistory";
 
 const START = "<!-- scholar:paper-analysis:start -->";
@@ -135,7 +135,7 @@ export class PaperAnalysisService {
 					throw cancelled();
 				}
 				const timeout = error instanceof Error && error.name === "TimeoutError";
-				this.history.finish(job.id, timeout ? "timed-out" : "failed", this.failureHint(job.stage));
+				this.history.finish(job.id, timeout ? "timed-out" : "failed", this.failureHint(job.stage, error));
 				if (!this.ui.isVisible()) {
 					new Notice(`Paper analysis ${timeout ? "timed out" : "failed"}: ${job.title}. Open Paper analysis for details.`);
 				}
@@ -151,11 +151,12 @@ export class PaperAnalysisService {
 		return settled;
 	}
 
-	private failureHint(stage: string): string {
+	private failureHint(stage: string, error: unknown): string {
+		if (error instanceof PaperAnalysisValidationError) return `The model answer did not pass validation: ${error.message}`;
 		if (stage === "Preparing papers…") return "Check the paper notes, PDF links, and existing analysis markers.";
 		if (stage.startsWith("Extracting PDF")) return "Check the local PDFs and the configured Oh My Pi executable; extraction must contain readable text.";
 		if (stage === "Generating analysis…") return "Check Oh My Pi authentication, model configuration, context limits, and provider quota.";
-		if (stage === "Validating answer…") return "The model answer did not pass validation. Check the source PDFs and try generating again.";
+		if (stage === "Validating answer…") return "Oh My Pi's response could not be validated. Check the model and provider configuration.";
 		if (stage === "Saving note…") return "Check whether the note, metadata, or analysis markers changed before regenerating.";
 		return "Check the paper and Oh My Pi configuration before trying again.";
 	}

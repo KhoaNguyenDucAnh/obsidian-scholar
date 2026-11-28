@@ -66,6 +66,9 @@ function failure(message: string): Error {
 	return new Error(message);
 }
 
+// Only controlled parser diagnostics belong here, never model text or provider errors.
+export class PaperAnalysisValidationError extends Error {}
+
 /** Parse OMP's JSONL event stream, never its reasoning or tool-result text. */
 export function parsePaperAnalysis(output: string, sourceIds: string[]): PaperAnalysisResult {
 	let assistant: Record<string, unknown> | undefined;
@@ -73,8 +76,8 @@ export function parsePaperAnalysis(output: string, sourceIds: string[]): PaperAn
 	for (const line of output.split(/\r?\n/)) {
 		if (!line.trim()) continue;
 		let event: unknown;
-		try { event = JSON.parse(line); } catch { throw failure("OMP returned an invalid JSON event stream."); }
-		if (!object(event) || typeof event.type !== "string") throw failure("OMP returned an invalid JSON event.");
+		try { event = JSON.parse(line); } catch { throw new PaperAnalysisValidationError("OMP returned an invalid JSON event stream."); }
+		if (!object(event) || typeof event.type !== "string") throw new PaperAnalysisValidationError("OMP returned an invalid JSON event.");
 		if (event.type === "error" || event.type === "provider_error") {
 			throw failure(`OMP provider failed: ${String(event.message ?? event.error ?? "unknown error")}`);
 		}
@@ -98,27 +101,27 @@ export function parsePaperAnalysis(output: string, sourceIds: string[]): PaperAn
 			if (Array.isArray(event.messages)) event.messages.forEach(acceptAssistant);
 		}
 	}
-	if (!sawEnd || !assistant || !Array.isArray(assistant.content)) throw failure("OMP did not return a completed assistant answer.");
-	if (assistant.content.some((part: unknown) => object(part) && part.type === "toolCall")) throw failure("OMP unexpectedly returned a tool call.");
+	if (!sawEnd || !assistant || !Array.isArray(assistant.content)) throw new PaperAnalysisValidationError("OMP did not return a completed assistant answer.");
+	if (assistant.content.some((part: unknown) => object(part) && part.type === "toolCall")) throw new PaperAnalysisValidationError("OMP unexpectedly returned a tool call.");
 	const text = assistant.content.filter((part: unknown) => object(part) && part.type === "text")
 		.map((part: Record<string, unknown>) => typeof part.text === "string" ? part.text : "").join("").trim();
 	let parsed: unknown;
-	try { parsed = JSON.parse(text); } catch { throw failure("OMP's final answer must be a JSON object, without fences or prose."); }
+	try { parsed = JSON.parse(text); } catch { throw new PaperAnalysisValidationError("OMP's final answer must be a JSON object, without fences or prose."); }
 	const result = parsed;
 	if (!object(result) || Object.keys(result).length !== fields.length || fields.some(key => typeof result[key] !== "string" || !(result[key] as string).trim())) {
-		throw failure("Paper analysis must contain exactly five nonempty string fields.");
+		throw new PaperAnalysisValidationError("Paper analysis must contain exactly five nonempty string fields.");
 	}
 	for (const key of fields) {
 		const value = result[key] as string;
-		if (key !== "relationships" && !value.includes("[S1]")) throw failure(`Paper analysis ${key} is missing its [S1] citation.`);
+		if (key !== "relationships" && !value.includes("[S1]")) throw new PaperAnalysisValidationError(`Paper analysis ${key} is missing its [S1] citation.`);
 		for (const citation of value.match(/\[S\d+\]/g) ?? []) {
-			if (!sourceIds.includes(citation.slice(1, -1))) throw failure(`Paper analysis contains an unknown citation ${citation}.`);
+			if (!sourceIds.includes(citation.slice(1, -1))) throw new PaperAnalysisValidationError("Paper analysis contains a citation to a source that was not supplied.");
 		}
 	}
 	if (sourceIds.length > 1) {
-		if (sourceIds.some(id => !(result.relationships as string).includes(`[${id}]`))) throw failure("Paper relationships must cite the target and every comparison source.");
+		if (sourceIds.some(id => !(result.relationships as string).includes(`[${id}]`))) throw new PaperAnalysisValidationError("Paper relationships must cite the target and every comparison source.");
 	} else if (result.relationships !== noComparisons) {
-		throw failure(`Without comparisons, relationships must say: ${noComparisons}`);
+		throw new PaperAnalysisValidationError(`Without comparisons, relationships must say: ${noComparisons}`);
 	}
 	return result as unknown as PaperAnalysisResult;
 }
@@ -131,7 +134,7 @@ function extractionPage(output: string, expectedStart: number): { text: string; 
 	if (/^\[(?:.*Some lines truncated|Showing .*partial|Line \d+ .*exceeds|Showing .*middle.*elided|.*output truncated|.*not scanned to EOF)/im.test(output)) {
 		throw failure("PDF extraction was truncated; full text cannot be verified.");
 	}
-	const footer = /\n\[Showing lines (\d+)-(\d+) of (\d+)(?: \([^\]\n]*limit\))?\. Use :(\d+) to continue\]\s*$/.exec(output);
+	const footer = /\n\[Showing lines (\d+)-(\d+) of (\d+)(?: \([^\]\n]*limit\))?\. Use :(\d+)-? to continue\]\s*$/.exec(output);
 	if (footer) {
 		const [, start, end, total, next] = footer.map(Number);
 		if (start !== expectedStart || end < start || next !== end + 1 || next > total) throw failure("PDF extraction returned an inconsistent continuation marker.");

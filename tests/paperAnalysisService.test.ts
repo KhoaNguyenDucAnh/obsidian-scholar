@@ -7,14 +7,18 @@ import type { App } from "obsidian";
 import type * as Obsidian from "obsidian";
 import { PaperAnalysisService, replaceAnalysisBlock } from "../src/paperAnalysisService";
 import { PaperAnalysisHistory } from "../src/paperAnalysisHistory";
-import { runPaperAnalysis } from "../src/paperAnalysis";
+import { parsePaperAnalysis, runPaperAnalysis } from "../src/paperAnalysis";
 import { DEFAULT_SETTINGS } from "../src/settingsTab";
 import type { PaperAnalysisProgress, PaperAnalysisResult } from "../src/paperAnalysis";
+import type * as PaperAnalysis from "../src/paperAnalysis";
 
 const ui = vi.hoisted(() => ({ notifications: [] as string[] }));
 const fixtures: { root: string; history: PaperAnalysisHistory; service: PaperAnalysisService }[] = [];
 
-vi.mock("../src/paperAnalysis", () => ({ runPaperAnalysis: vi.fn() }));
+vi.mock("../src/paperAnalysis", async (original) => ({
+	...await original<typeof PaperAnalysis>(),
+	runPaperAnalysis: vi.fn(),
+}));
 // JSON objects are valid YAML; these fixtures exercise service behavior, not Obsidian's YAML parser.
 vi.mock("obsidian", async (original) => ({
 	...await original<typeof Obsidian>(),
@@ -333,6 +337,33 @@ describe("analysis sidebar history lifecycle", () => {
 		expect(ui.notifications[0]).toContain("Open Paper analysis");
 		expect(ui.notifications[0]).not.toContain("SECRET_TOKEN");
 		expect(contents.get(target.path)).not.toContain(START);
+	});
+
+	it.each([
+		["non-JSON answer", "SECRET_TOKEN model text", /without fences or prose/],
+		["missing fields", { motivation: "SECRET_TOKEN" }, /five nonempty string fields/],
+		["missing citation", { ...result, motivation: "SECRET_TOKEN", relationships: "No comparison papers were supplied." }, /motivation is missing its \[S1\] citation/],
+	] as const)("persists the specific safe rejection for %s without retaining model text", async (_label, answer, diagnostic) => {
+		const { service, target, contents, history, historyPath } = await fixture();
+		const original = contents.get(target.path);
+		const message = {
+			role: "assistant", stopReason: "stop",
+			content: [{ type: "text", text: typeof answer === "string" ? answer : JSON.stringify(answer) }],
+		};
+		const output = [
+			{ type: "message_end", message },
+			{ type: "agent_end", messages: [message] },
+		].map(event => JSON.stringify(event)).join("\n");
+		vi.mocked(runPaperAnalysis).mockImplementationOnce((_sources, _settings, _signal, progress) => {
+			progress?.({ stage: "validating" });
+			return Promise.resolve(parsePaperAnalysis(output, ["S1"]));
+		});
+		await expect(service.analyze(target, [], false)).rejects.toThrow(diagnostic);
+		expect(history.runs[0].status).toBe("failed");
+		expect(history.logText(history.runs[0].id)).toMatch(diagnostic);
+		await history.flush();
+		expect(await readFile(historyPath, "utf8")).not.toContain("SECRET_TOKEN");
+		expect(contents.get(target.path)).toBe(original);
 	});
 
 	it("records preparation failure without running the model or disturbing the note", async () => {

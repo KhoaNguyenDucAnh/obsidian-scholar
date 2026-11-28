@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
 import { existsSync, readFileSync, watch } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parsePaperAnalysis, runPaperAnalysis } from "../src/paperAnalysis";
+import { PaperAnalysisValidationError, parsePaperAnalysis, runPaperAnalysis } from "../src/paperAnalysis";
 import type { PaperAnalysisProgress, PaperAnalysisResult, PaperSource } from "../src/paperAnalysis";
 interface CliCall {
 	args: string[];
@@ -54,7 +54,7 @@ describe("paper analysis event contract", () => {
 		["markdown wrappers", "```json\n" + JSON.stringify(answer) + "\n```"],
 		["invented comparison", { ...answer, relationships: "Related to prior work [S1]." }],
 	])("rejects %s", (_name, result) => {
-		expect(() => parsePaperAnalysis(events(result), ["S1"])).toThrow();
+		expect(() => parsePaperAnalysis(events(result), ["S1"])).toThrow(PaperAnalysisValidationError);
 	});
 
 	it("requires target and every comparison citation", () => {
@@ -153,9 +153,12 @@ if (options.hang === (reading ? "read" : "analysis")) {
 // Direct executable Node-script fixtures require POSIX shebang execution.
 // The parser contract above remains platform independent.
 describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", () => {
-	it("pages the complete PDF, isolates cwd/config, and sends source data only through stdin", async () => {
+	it.each([
+		["legacy", ":3"],
+		["open-ended", ":3-"],
+	])("pages the complete PDF with %s continuations and isolates cwd/config", async (_label, continuation) => {
 		const test = await fixture({ pages: {
-			"1": "Opening text\\n literal slash content\n[Showing lines 1-2 of 3 (50.0KB limit). Use :3 to continue]\n",
+			"1": `Opening text\\n literal slash content\n[Showing lines 1-2 of 3 (50.0KB limit). Use ${continuation} to continue]\n`,
 			"3": "Final references and appendix evidence.\n",
 		} });
 		const settings = { ...test.settings, ompModel: "provider/model-name" };
@@ -219,6 +222,7 @@ describe.skipIf(process.platform === "win32")("isolated OMP subprocess runner", 
 		["column truncation", "Text\n[Some lines truncated to 512 bytes]\n", /truncated/],
 		["middle omissions", "Text\n[Showing lines 1-2 and 5-6 of 6; 2 middle lines elided]\n", /truncated/],
 		["inconsistent paging", "Text\n[Showing lines 1-2 of 5. Use :2 to continue]\n", /inconsistent/],
+		["inconsistent open-ended paging", "Text\n[Showing lines 1-2 of 5 (50.0KB limit). Use :2- to continue]\n", /inconsistent/],
 	])("rejects %s extraction rather than analyzing an abstract", async (_label, text, error) => {
 		const test = await fixture({ pages: { "1": text } });
 		const progress: PaperAnalysisProgress[] = [];

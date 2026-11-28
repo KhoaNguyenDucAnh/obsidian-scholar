@@ -11,6 +11,8 @@
 ### Fixed
 
 - Closing or reopening the sidebar does not affect running jobs. Cancellation, failure, timeout, and completion remain distinct outcomes; stale events cannot overwrite later progress. Routine progress/success/cancellation popups are removed, with brief failure alerts only when the pane is hidden.
+- Paper analysis accepts OMP's open-ended PDF continuation markers (`Use :496- to continue`), so readable multi-page papers are no longer rejected as unsupported extraction output.
+- Analysis history reports controlled validation reasons (invalid JSON, missing fields, or missing source citations) without retaining model answers or raw provider diagnostics.
 
 ## 1.6.0
 
