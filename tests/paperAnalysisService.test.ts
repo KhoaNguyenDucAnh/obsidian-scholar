@@ -121,6 +121,45 @@ describe("bounded analysis updates", () => {
 		expect((contents.get(target.path)?.match(/<!-- scholar:paper-analysis:start -->/g) ?? [])).toHaveLength(1);
 	});
 
+	it("renders scoped footnotes and replaces only the generated block on regeneration", async () => {
+		const { service, target, earlier, contents } = await fixture();
+		const original = (contents.get(target.path) ?? "") + "\nMy footnote [^1].\n\n[^1]: My own reference.\n";
+		contents.set(target.path, original);
+		vi.mocked(runPaperAnalysis).mockImplementationOnce(() => {
+			contents.set(target.path, original + "Concurrent user addition.\n");
+			return Promise.resolve({
+				...result,
+				motivation: "Repeated [S1] and [S1]; adjacent [S1][S2].",
+				technicalApproach: "Inline math $q(x_t\\mid x_0)$ [S1].",
+				relationships: "Changes the earlier method [S1][S2].",
+			});
+		});
+		await service.analyze(target, [earlier], false);
+		const updated = contents.get(target.path) ?? "";
+		expect(updated.startsWith(original + "Concurrent user addition.\n")).toBe(true);
+		for (const heading of ["Motivation", "Main idea", "Technical approach", "Evaluation", "Relationship between papers"]) expect(updated).toContain(`### ${heading}`);
+		expect(updated).toContain("Repeated [^scholar-analysis-S1] and [^scholar-analysis-S1]; adjacent [^scholar-analysis-S1][^scholar-analysis-S2].");
+		expect(updated).toContain("Inline math $q(x_t\\mid x_0)$ [^scholar-analysis-S1].");
+		expect(updated).toContain("[^scholar-analysis-S1]: [[Notes/Paper]] — [[PDFs/Paper.pdf]]");
+		expect(updated).toContain("[^scholar-analysis-S2]: [[Notes/Earlier]] — [[PDFs/Earlier.pdf]]");
+		expect((updated.match(/^\[\^scholar-analysis-S1\]:/gm) ?? [])).toHaveLength(1);
+		expect((updated.match(/^\[\^scholar-analysis-S2\]:/gm) ?? [])).toHaveLength(1);
+		expect(updated).not.toMatch(/\[S[12]\]/);
+		expect(updated).not.toContain("### Sources");
+		await expect(service.analyze(target, [], false)).rejects.toThrow("confirm regeneration");
+		await service.analyze(target, [], true);
+		const regenerated = contents.get(target.path) ?? "";
+		expect(regenerated.startsWith(original + "Concurrent user addition.\n")).toBe(true);
+		expect(regenerated).toContain("[^1]: My own reference.");
+		expect(regenerated).toContain("My footnote [^1].");
+		expect(regenerated).toContain("No comparison sources supplied.");
+		expect(regenerated).toContain("[^scholar-analysis-S1]: [[Notes/Paper]] — [[PDFs/Paper.pdf]]");
+		expect(regenerated).not.toContain("[^scholar-analysis-S2]");
+		expect(regenerated).not.toContain("Repeated [^scholar-analysis-S1]");
+		expect((regenerated.match(/^\[\^scholar-analysis-S1\]:/gm) ?? [])).toHaveLength(1);
+		expect((regenerated.match(/<!-- scholar:paper-analysis:start -->/g) ?? [])).toHaveLength(1);
+	});
+
 	it("leaves the note unchanged on provider failure or conflicting metadata edits", async () => {
 		const { service, target, contents } = await fixture();
 		const original = contents.get(target.path) ?? "";
